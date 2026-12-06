@@ -3,12 +3,11 @@
  *
  * Responsibilities:
  *   - Read balances and account info
- *   - Build unsigned transfer transactions (the signing happens inside Lit's TEE)
+ *   - Build unsigned transfer transactions
  *   - Broadcast signed transactions
  *
- * The signing itself never lives here — we receive a signed transaction from
- * Lit's signSolanaTxViaLit() and submit it. The treasury's private key never
- * exists in the browser.
+ * Signing never lives here. Payments out of the treasury vault go through the
+ * Squads multisig (see squads-adapter.ts); the vault has no private key.
  */
 
 import {
@@ -52,7 +51,7 @@ export class SolanaChainAdapter implements ChainAdapter {
 
   /**
    * Build a SystemProgram.transfer transaction with the treasury as fee payer.
-   * Returns the serialized message bytes ready to be signed inside Lit's TEE.
+   * Returns the serialized message bytes ready to be signed by the fee payer.
    */
   async buildTransfer(to: string, amountLamports: bigint): Promise<Uint8Array> {
     const fromPub = new PublicKey(this.treasuryAddress);
@@ -70,13 +69,12 @@ export class SolanaChainAdapter implements ChainAdapter {
       }),
     );
 
-    // serialize unsigned for handing to Lit
+    // serialize unsigned for handing to a signer
     return tx.serializeMessage();
   }
 
   /**
-   * Submit a fully-signed serialized transaction. The signature is produced
-   * inside Lit's TEE via the Wrapped Keys signing flow.
+   * Submit a fully-signed serialized transaction.
    */
   async submit(signedTxBytes: Uint8Array): Promise<string> {
     const signature = await this.conn.sendRawTransaction(signedTxBytes, {

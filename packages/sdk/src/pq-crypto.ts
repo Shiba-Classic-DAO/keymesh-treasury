@@ -11,10 +11,10 @@
  *   - KDF: HKDF-SHA-256 (PQ-safe under Grover).
  *
  * What's NOT covered by PQ here (and why):
- *   - On-chain Solana signatures: Ed25519 (chain requires this; not PQ-resistant
- *     but no chain currently supports a PQ signature scheme).
- *   - Lit Protocol PKP signing: ECDSA secp256k1 (Lit's primitive choice; will
- *     migrate when Lit adds PQ support).
+ *   - On-chain Solana signatures, including every Squads v4 multisig approval:
+ *     Ed25519 (the chain requires it; not PQ-resistant, and Solana has no PQ
+ *     signature scheme yet). ML-DSA approval attestations sit next to them
+ *     as provable records, they do not replace them.
  *
  * The architecture is "PQ-hardened" — everything we control is PQ today,
  * everything bound to chain primitives waits for the chains to migrate.

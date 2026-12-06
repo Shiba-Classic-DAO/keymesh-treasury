@@ -22,7 +22,7 @@ export type SigningScheme =
 
 export interface SigningCapabilities {
   scheme: SigningScheme;
-  threshold: boolean; // produced via threshold protocol (no single party)
+  threshold: boolean; // produced via threshold protocol or M-of-N multisig (no single party)
   postQuantum: boolean; // resistant to known quantum attacks
   schemeVersion: number; // monotonic version for migration tracking
 }
@@ -78,6 +78,94 @@ export interface ChainAdapter {
   buildTransfer(to: string, amount: bigint): Promise<Uint8Array>;
   /** Submit a signed transaction to the chain, return the chain's tx id. */
   submit(signedTx: Uint8Array): Promise<string>;
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// MultisigProvider — M-of-N custody of the treasury. The UI talks to this
+// interface only; today's implementation is SquadsMultisigAdapter (Squads v4).
+// ──────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Something that can sign a Solana transaction for one member: a browser
+ * wallet (wallet-adapter `signTransaction`) or, in scripts and tests, a local
+ * keypair (see `keypairSigner`).
+ */
+export interface TransactionSigner<Tx = unknown> {
+  /** Member's Solana public key (base58). */
+  address(): string;
+  signTransaction(tx: Tx): Promise<Tx>;
+}
+
+export interface MultisigConfig {
+  /** Member public keys (base58). */
+  members: string[];
+  /** Approvals required (M). */
+  threshold: number;
+}
+
+/** Configuration as read from the chain, never from caller input. */
+export interface OnChainMultisigConfig extends MultisigConfig {
+  /** Members allowed to vote (base58). */
+  voters: string[];
+  /** Index of the last transaction created in the multisig. */
+  transactionIndex: bigint;
+}
+
+export interface CreatedMultisig {
+  multisigAddress: string;
+  createKey: string;
+  /** The stable treasury address (vault PDA). */
+  vaultAddress: string;
+  programId: string;
+  signature: string;
+}
+
+export type MultisigProposalStatus =
+  | 'none'
+  | 'draft'
+  | 'active'
+  | 'rejected'
+  | 'approved'
+  | 'executing'
+  | 'executed'
+  | 'cancelled';
+
+export interface MultisigProposalInfo {
+  transactionIndex: bigint;
+  status: MultisigProposalStatus;
+  /** Members whose approval is recorded on chain (base58). */
+  approvals: string[];
+  /** Threshold read from the on-chain multisig account. */
+  threshold: number;
+}
+
+export interface ProposedTransfer {
+  transactionIndex: bigint;
+  /** SHA-256 over the canonical encoding of the wrapped transaction message. */
+  instructionHash: Uint8Array;
+  signature: string;
+}
+
+export interface MultisigProvider {
+  chainId(): ChainId;
+  /** Create a new multisig; the signer pays and becomes the creator. */
+  createMultisig(config: MultisigConfig): Promise<CreatedMultisig>;
+  /** Multisig account address. Throws if no multisig is attached. */
+  multisigAddress(): string;
+  /** The treasury address (vault PDA). Throws if no multisig is attached. */
+  vaultAddress(): string;
+  /** Members, voters and threshold as stored on chain. */
+  readConfig(): Promise<OnChainMultisigConfig>;
+  /** Create a vault transaction for a native SOL transfer plus its proposal. */
+  proposeTransfer(to: string, lamports: bigint): Promise<ProposedTransfer>;
+  /** Instruction hash of an existing vault transaction, read from chain. */
+  instructionHash(transactionIndex: bigint): Promise<Uint8Array>;
+  /** Approve a proposal with the signer's on-chain vote. */
+  approve(transactionIndex: bigint): Promise<string>;
+  /** Proposal status and approvals, read from chain. */
+  proposalInfo(transactionIndex: bigint): Promise<MultisigProposalInfo>;
+  /** Execute an approved vault transaction. */
+  execute(transactionIndex: bigint): Promise<string>;
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
