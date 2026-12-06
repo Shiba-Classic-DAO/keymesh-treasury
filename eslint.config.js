@@ -25,4 +25,10 @@ export default [
       eqeqeq: ['error', 'smart'],
     },
   },
+  {
+    files: ['packages/sdk/scripts/**'],
+    rules: {
+      'no-console': 'off',
+    },
+  },
 ];

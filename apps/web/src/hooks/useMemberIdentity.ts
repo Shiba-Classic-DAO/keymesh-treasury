@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect } from 'react';
-import { SecureStorage, generateMlDsaKeypair, toHex, fromHex } from '@keymesh/sdk';
+import { SecureStorage, generateMlDsaKeypair, toHex } from '@keymesh/sdk';
 import type { Member } from '@keymesh/sdk';
 
 const STORAGE_DOMAIN = 'member';
