@@ -5,8 +5,12 @@ import { OnboardingScreen } from './OnboardingScreen';
 // Mock motion/react to avoid animation issues in tests
 vi.mock('motion/react', () => ({
   motion: {
-    div: ({ children, ...props }: { children: React.ReactNode }) => <div {...props}>{children}</div>,
-    form: ({ children, ...props }: { children: React.ReactNode }) => <form {...props}>{children}</form>,
+    div: ({ children, ...props }: { children: React.ReactNode }) => (
+      <div {...props}>{children}</div>
+    ),
+    form: ({ children, ...props }: { children: React.ReactNode }) => (
+      <form {...props}>{children}</form>
+    ),
   },
   AnimatePresence: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
@@ -68,9 +72,7 @@ describe('OnboardingScreen', () => {
   it('renders passphrase step initially', () => {
     render(<OnboardingScreen onComplete={mockOnComplete} onRestore={mockOnRestore} />);
     expect(screen.getByText(/set your vault passphrase/i)).toBeInTheDocument();
-    expect(
-      screen.getByRole('button', { name: /initialize secure storage/i }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /initialize secure storage/i })).toBeInTheDocument();
   });
 
   it('advances to wallet connect step after passphrase submit', async () => {
@@ -105,6 +107,4 @@ describe('OnboardingScreen', () => {
       expect(screen.getByRole('button', { name: /connect wallet/i })).toBeInTheDocument();
     });
   });
-
 });
-

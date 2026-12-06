@@ -39,13 +39,21 @@ describe('generateRecoveryShares / combineRecoveryShares', () => {
   });
 
   it('rejects invalid parameters', () => {
-    expect(() => generateRecoveryShares(new Uint8Array([1]), 3, 1)).toThrow('threshold must be at least 2');
-    expect(() => generateRecoveryShares(new Uint8Array([1]), 2, 3)).toThrow('totalShares must be >= threshold');
-    expect(() => generateRecoveryShares(new Uint8Array(0), 3, 2)).toThrow('secret must not be empty');
+    expect(() => generateRecoveryShares(new Uint8Array([1]), 3, 1)).toThrow(
+      'threshold must be at least 2',
+    );
+    expect(() => generateRecoveryShares(new Uint8Array([1]), 2, 3)).toThrow(
+      'totalShares must be >= threshold',
+    );
+    expect(() => generateRecoveryShares(new Uint8Array(0), 3, 2)).toThrow(
+      'secret must not be empty',
+    );
   });
 
   it('rejects combining with fewer than 2 shares', () => {
-    expect(() => combineRecoveryShares([new Uint8Array([1, 2])])).toThrow('at least 2 shares required');
+    expect(() => combineRecoveryShares([new Uint8Array([1, 2])])).toThrow(
+      'at least 2 shares required',
+    );
   });
 
   it('rejects mismatched share lengths', () => {
@@ -94,14 +102,7 @@ describe('encryptRecoveryShare / decryptRecoveryShare', () => {
     const secret = new TextEncoder().encode('tamper test');
     const shares = generateRecoveryShares(secret, 3, 2);
 
-    const envelope = await encryptRecoveryShare(
-      shares[0],
-      1,
-      3,
-      2,
-      recipient.publicKey,
-      'Test',
-    );
+    const envelope = await encryptRecoveryShare(shares[0], 1, 3, 2, recipient.publicKey, 'Test');
 
     // Tamper ciphertext
     envelope.envelope.ciphertext = envelope.envelope.ciphertext.slice(0, -2) + '00';
@@ -115,14 +116,7 @@ describe('encryptRecoveryShare / decryptRecoveryShare', () => {
     const secret = new TextEncoder().encode('wrong key test');
     const shares = generateRecoveryShares(secret, 3, 2);
 
-    const envelope = await encryptRecoveryShare(
-      shares[0],
-      1,
-      3,
-      2,
-      recipient.publicKey,
-      'Test',
-    );
+    const envelope = await encryptRecoveryShare(shares[0], 1, 3, 2, recipient.publicKey, 'Test');
 
     await expect(decryptRecoveryShare(envelope, wrongRecipient.secretKey)).rejects.toThrow();
   });

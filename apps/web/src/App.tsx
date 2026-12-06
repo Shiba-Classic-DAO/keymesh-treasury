@@ -12,17 +12,19 @@ import { useTreasury } from './hooks/useTreasury';
 function LoadingScreen() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-ink-950">
-      <div className="font-mono text-[10px] uppercase tracking-widest text-ink-500">
-        Loading…
-      </div>
+      <div className="font-mono text-[10px] uppercase tracking-widest text-ink-500">Loading…</div>
     </div>
   );
 }
 
 function AppContent() {
   const { storage } = useSecureStorage();
-  const { identity, isLoading: memberLoading, refresh: refreshMember, resetIdentity } =
-    useMemberIdentity(storage);
+  const {
+    identity,
+    isLoading: memberLoading,
+    refresh: refreshMember,
+    resetIdentity,
+  } = useMemberIdentity(storage);
   const {
     treasuryState,
     isLoading: treasuryLoading,
@@ -54,12 +56,7 @@ function AppContent() {
   }
 
   if (!identity) {
-    return (
-      <OnboardingScreen
-        onComplete={refreshMember}
-        onRestore={() => setScreen('import')}
-      />
-    );
+    return <OnboardingScreen onComplete={refreshMember} onRestore={() => setScreen('import')} />;
   }
 
   if (screen === 'export') {
