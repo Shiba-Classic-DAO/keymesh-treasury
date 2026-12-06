@@ -1,0 +1,27 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    background:
+      radial-gradient(ellipse 80% 60% at 50% -10%, rgba(167, 139, 250, 0.06), transparent 60%),
+      radial-gradient(ellipse 60% 50% at 90% 110%, rgba(124, 224, 224, 0.04), transparent 60%),
+      #08080a;
+    background-attachment: fixed;
+  }
+}
+
+@layer utilities {
+  .hex-grid {
+    background-image:
+      linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+    background-size: 28px 28px;
+  }
+}

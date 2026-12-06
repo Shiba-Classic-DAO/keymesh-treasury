@@ -1,0 +1,35 @@
+{
+  "name": "@keymesh/sdk",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@lit-protocol/auth-helpers": "^7.1.1",
+    "@lit-protocol/constants": "^7.1.1",
+    "@lit-protocol/contracts-sdk": "^7.1.1",
+    "@lit-protocol/lit-node-client": "^7.1.1",
+    "@lit-protocol/types": "^7.1.1",
+    "@lit-protocol/wrapped-keys": "^7.1.1",
+    "@noble/curves": "^1.7.0",
+    "@noble/hashes": "^1.6.1",
+    "@noble/post-quantum": "^0.4.0",
+    "@solana/web3.js": "^1.98.0",
+    "bs58": "^5.0.0",
+    "buffer": "^6.0.3",
+    "ethers": "^5.7.2"
+  },
+  "devDependencies": {
+    "@testing-library/jest-dom": "^6.9.1",
+    "jsdom": "^28.1.0",
+    "typescript": "^5.7.2",
+    "vitest": "^4.1.7"
+  }
+}

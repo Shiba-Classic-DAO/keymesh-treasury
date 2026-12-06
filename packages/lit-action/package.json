@@ -1,0 +1,12 @@
+{
+  "name": "@keymesh/lit-action",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "echo 'No TypeScript build yet'",
+    "test": "echo 'No tests yet'",
+    "build:action": "echo 'TODO: bundle src/approve.ts for IPFS'"
+  },
+  "devDependencies": {}
+}

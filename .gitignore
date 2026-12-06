@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+*.log
+npm-debug.log*
+
+# Build output
+dist/
+dist-ssr/
+*.local
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Misc
+.env
+.env.*
+!.env.example
+.husky/_
+packages/sdk/src_backup/

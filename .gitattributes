@@ -1,0 +1,14 @@
+* text=auto eol=lf
+
+# Shell scripts and git hooks must keep LF endings even on Windows checkouts.
+*.sh text eol=lf
+.husky/** text eol=lf
+
+# Binary assets — never normalize.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.woff binary
+*.woff2 binary
