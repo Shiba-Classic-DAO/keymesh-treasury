@@ -25,7 +25,7 @@ npm run format:check
 npm test
 ```
 
-CI runs exactly these steps, plus `npm run secrets:scan`, on every pull request.
+CI runs exactly these steps, plus `npm run secrets:scan` and `npm run build`, on every pull request.
 
 The scripts in `packages/sdk/scripts/` talk to Solana devnet. They are never part of `npm test`
 and are run by hand.

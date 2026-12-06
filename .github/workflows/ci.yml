@@ -31,3 +31,5 @@ jobs:
       # Unit tests only. The devnet scripts in packages/sdk/scripts are run by hand.
       - run: npm test
       - run: npm run secrets:scan
+      # Last, so the scan never sees the build output.
+      - run: npm run build
