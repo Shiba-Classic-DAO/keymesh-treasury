@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { DashboardScreen } from './DashboardScreen';
 
 vi.mock('@keymesh/sdk', async (importOriginal) => {
@@ -18,6 +18,15 @@ const mockApproveWithAttestation = vi.fn().mockResolvedValue({
 });
 const mockMultisig = {
   execute: vi.fn().mockResolvedValue('execute-sig'),
+  // Default: approved in 1970, so the 24 h lock is long over.
+  proposalInfo: vi.fn().mockResolvedValue({
+    transactionIndex: 3n,
+    status: 'approved',
+    approvals: ['founder123'],
+    threshold: 1,
+    approvedAt: 1,
+  }),
+  readConfig: vi.fn().mockResolvedValue({ timeLockSeconds: 86_400 }),
 };
 
 vi.mock('../hooks/useMultisig', () => ({
@@ -346,5 +355,94 @@ describe('DashboardScreen', () => {
     expect(mockMultisig.execute).toHaveBeenCalledWith(3n);
     expect(mockSubmitProposal).toHaveBeenCalledWith('prop-1', 'execute-sig');
     expect(mockOnRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  function readyState() {
+    return {
+      ...mockTreasuryState,
+      proposals: {
+        'prop-1': {
+          proposal: {
+            proposalId: 'prop-1',
+            treasuryAddress: 'treasurySolana123',
+            multisigAddress: 'multisig123',
+            transactionIndex: '3',
+            instructionHash: 'ab'.repeat(32),
+            description: 'Transfer 1 SOL to Alice',
+            threshold: 1,
+            totalMembers: 1,
+            proposedBy: 'founder123',
+            proposedAt: Date.now(),
+            expiresAt: Date.now() + 86_400_000,
+          },
+          approvals: [{ memberPubkey: 'founder123', signature: 'sig', signedAt: Date.now() }],
+          status: 'ready' as const,
+          lastUpdated: Date.now(),
+        },
+      },
+    };
+  }
+
+  it('disables execute and shows the lock end while a ready proposal is time-locked', async () => {
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    mockMultisig.proposalInfo.mockResolvedValue({
+      transactionIndex: 3n,
+      status: 'approved',
+      approvals: ['founder123'],
+      threshold: 1,
+      approvedAt: nowSeconds - 10,
+    });
+    mockMultisig.readConfig.mockResolvedValue({ timeLockSeconds: 86_400 });
+
+    render(
+      <DashboardScreen
+        treasuryState={readyState()}
+        identity={mockIdentity}
+        syncStatus="idle"
+        onRefresh={mockOnRefresh}
+        createProposal={mockCreateProposal}
+        approveProposal={mockApproveProposal}
+        submitProposal={mockSubmitProposal}
+        onExport={mockOnExport}
+      />,
+    );
+
+    fireEvent.click(screen.getByText(/transfer 1 sol to alice/i));
+    expect(await screen.findByText(/executable from/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /execute via squads/i })).toBeDisabled();
+  });
+
+  it('keeps execute enabled once the time lock has passed', async () => {
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    mockMultisig.proposalInfo.mockResolvedValue({
+      transactionIndex: 3n,
+      status: 'approved',
+      approvals: ['founder123'],
+      threshold: 1,
+      approvedAt: nowSeconds - 90_000,
+    });
+    mockMultisig.readConfig.mockResolvedValue({ timeLockSeconds: 86_400 });
+
+    render(
+      <DashboardScreen
+        treasuryState={readyState()}
+        identity={mockIdentity}
+        syncStatus="idle"
+        onRefresh={mockOnRefresh}
+        createProposal={mockCreateProposal}
+        approveProposal={mockApproveProposal}
+        submitProposal={mockSubmitProposal}
+        onExport={mockOnExport}
+      />,
+    );
+
+    fireEvent.click(screen.getByText(/transfer 1 sol to alice/i));
+    await waitFor(() => {
+      expect(mockMultisig.readConfig).toHaveBeenCalled();
+    });
+    // let the state update from the load land before asserting
+    await act(async () => {});
+    expect(screen.queryByText(/executable from/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /execute via squads/i })).toBeEnabled();
   });
 });

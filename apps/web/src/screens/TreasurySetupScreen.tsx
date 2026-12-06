@@ -5,6 +5,7 @@ import { useSecureStorage } from '../hooks/useSecureStorage';
 import { useTreasury } from '../hooks/useTreasury';
 import { useMultisig } from '../hooks/useMultisig';
 import type { MemberIdentity } from '../hooks/useMemberIdentity';
+import { TIME_LOCK_CHOICES, DEFAULT_TIME_LOCK_CHOICE_SECONDS } from '../lib/time-lock';
 
 export function TreasurySetupScreen({
   identity,
@@ -19,6 +20,7 @@ export function TreasurySetupScreen({
   const { createTreasury } = useTreasury(storage);
   const multisig = useMultisig();
   const [threshold, setThreshold] = useState(1);
+  const [timeLockSeconds, setTimeLockSeconds] = useState(DEFAULT_TIME_LOCK_CHOICE_SECONDS);
   const [invitees, setInvitees] = useState('');
   const [isCreating, setIsCreating] = useState(false);
   const [error, setError] = useState('');
@@ -63,7 +65,11 @@ export function TreasurySetupScreen({
 
       // Members and threshold are fixed on chain at creation. Later changes
       // need an M-of-N Squads config transaction.
-      const created = await multisig.createMultisig({ members, threshold: m });
+      const created = await multisig.createMultisig({
+        members,
+        threshold: m,
+        timeLockSeconds,
+      });
       const wallet = describeTreasuryWallet(created, 'solana-devnet');
       const others: Member[] = invited.map((pubkey) => ({
         solanaPubkey: pubkey,
@@ -118,6 +124,33 @@ export function TreasurySetupScreen({
               className="mt-2 w-full rounded-md border border-ink-700 bg-ink-950 px-3 py-2 font-mono text-sm text-ink-100 outline-none focus:border-accent-violet"
               required
             />
+          </div>
+
+          <div>
+            <label
+              htmlFor="time-lock"
+              className="block font-mono text-[10px] uppercase tracking-widest text-ink-400"
+            >
+              Time lock before execution
+            </label>
+            <select
+              id="time-lock"
+              value={timeLockSeconds}
+              onChange={(e) => setTimeLockSeconds(Number(e.target.value))}
+              className="mt-2 w-full rounded-md border border-ink-700 bg-ink-950 px-3 py-2 font-mono text-sm text-ink-100 outline-none focus:border-accent-violet"
+            >
+              {TIME_LOCK_CHOICES.map((choice) => (
+                <option key={choice.seconds} value={choice.seconds}>
+                  {choice.label}
+                </option>
+              ))}
+            </select>
+            {timeLockSeconds === 0 && (
+              <p className="mt-2 font-mono text-[11px] text-accent-amber">
+                Without a time lock, the approving members can move funds at once. Nobody can stop a
+                transfer that was approved by mistake or with stolen keys.
+              </p>
+            )}
           </div>
 
           <div>
