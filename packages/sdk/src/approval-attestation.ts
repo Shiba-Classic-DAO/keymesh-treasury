@@ -111,7 +111,7 @@ export function verifyApprovalQuorum(
     if (!voters.has(r.memberPubkey)) continue;
     const pk = keys.get(r.memberPubkey);
     if (!pk || !r.pqSignature) continue;
-    let ok = false;
+    let ok: boolean;
     try {
       ok = verifyApprovalAttestation(fromHex(pk), subject, fromHex(r.pqSignature));
     } catch {
