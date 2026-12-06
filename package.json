@@ -22,13 +22,13 @@
     "secrets:scan": "secretlint \"**/*\""
   },
   "devDependencies": {
-    "@commitlint/cli": "^21.0.1",
-    "@commitlint/config-conventional": "^21.0.1",
-    "@secretlint/secretlint-rule-preset-recommend": "^13.0.2",
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
+    "@secretlint/secretlint-rule-preset-recommend": "^13.1.0",
     "eslint": "^9.39.4",
     "husky": "^9.1.7",
     "lint-staged": "^16.4.0",
-    "prettier": "^3.8.3",
+    "prettier": "^3.10.2",
     "secretlint": "^14.1.0",
     "typescript": "^5.7.2",
     "typescript-eslint": "^8.59.4"

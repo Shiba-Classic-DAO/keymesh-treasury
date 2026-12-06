@@ -121,14 +121,7 @@ export interface CreatedMultisig {
 }
 
 export type MultisigProposalStatus =
-  | 'none'
-  | 'draft'
-  | 'active'
-  | 'rejected'
-  | 'approved'
-  | 'executing'
-  | 'executed'
-  | 'cancelled';
+  'none' | 'draft' | 'active' | 'rejected' | 'approved' | 'executing' | 'executed' | 'cancelled';
 
 export interface MultisigProposalInfo {
   transactionIndex: bigint;
