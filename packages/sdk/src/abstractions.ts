@@ -101,6 +101,8 @@ export interface MultisigConfig {
   members: string[];
   /** Approvals required (M). */
   threshold: number;
+  /** Delay between approval and execution, in seconds. Omitted means the SDK default. */
+  timeLockSeconds?: number;
 }
 
 /** Configuration as read from the chain, never from caller input. */
@@ -109,6 +111,8 @@ export interface OnChainMultisigConfig extends MultisigConfig {
   voters: string[];
   /** Index of the last transaction created in the multisig. */
   transactionIndex: bigint;
+  /** Delay between approval and execution, in seconds, as stored on chain. */
+  timeLockSeconds: number;
 }
 
 export interface CreatedMultisig {
@@ -130,6 +134,8 @@ export interface MultisigProposalInfo {
   approvals: string[];
   /** Threshold read from the on-chain multisig account. */
   threshold: number;
+  /** Unix seconds at which the proposal was approved. Set only when the status is `approved`. */
+  approvedAt?: number;
 }
 
 export interface ProposedTransfer {

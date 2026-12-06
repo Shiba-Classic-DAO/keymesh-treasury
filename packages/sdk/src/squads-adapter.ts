@@ -51,6 +51,12 @@ const { Permission, Permissions } = multisig.types;
 /** Squads v4 program id, as exported by the installed SDK. */
 export const SQUADS_V4_PROGRAM_ID: string = multisig.PROGRAM_ADDRESS;
 
+/** Time lock for a new multisig when the caller gives none: one day, in seconds. */
+export const DEFAULT_TIME_LOCK_SECONDS = 86_400;
+
+/** Largest time lock the Squads program accepts: 90 days, in seconds. */
+export const MAX_TIME_LOCK_SECONDS = 7_776_000;
+
 export type VersionedTxSigner = TransactionSigner<VersionedTransaction>;
 
 /** Wrap a local keypair as a signer (scripts and tests only; never in the UI). */
@@ -285,6 +291,14 @@ export class SquadsMultisigAdapter implements MultisigProvider {
         `threshold ${config.threshold} exceeds member count ${config.members.length}`,
       );
     }
+    if (
+      config.timeLockSeconds !== undefined &&
+      (!Number.isInteger(config.timeLockSeconds) ||
+        config.timeLockSeconds < 0 ||
+        config.timeLockSeconds > MAX_TIME_LOCK_SECONDS)
+    ) {
+      throw new Error(`timeLockSeconds must be an integer between 0 and ${MAX_TIME_LOCK_SECONDS}`);
+    }
     const members = config.members.map((m) => ({
       key: new PublicKey(m), // throws on an invalid address
       permissions: Permissions.all(),
@@ -314,7 +328,7 @@ export class SquadsMultisigAdapter implements MultisigProvider {
       configAuthority: null,
       threshold: config.threshold,
       members,
-      timeLock: 0,
+      timeLock: config.timeLockSeconds ?? DEFAULT_TIME_LOCK_SECONDS,
       rentCollector: null,
       programId: this.programId,
     });
@@ -340,6 +354,7 @@ export class SquadsMultisigAdapter implements MultisigProvider {
         .map((m) => m.key.toBase58()),
       threshold: ms.threshold,
       transactionIndex: multisig.utils.toBigInt(ms.transactionIndex),
+      timeLockSeconds: ms.timeLock,
     };
   }
 
@@ -446,11 +461,15 @@ export class SquadsMultisigAdapter implements MultisigProvider {
     if (!proposal.multisig.equals(this.requireMultisig())) {
       throw new Error('proposal belongs to a different multisig');
     }
+    const status = proposal.status;
     return {
       transactionIndex,
-      status: proposalStatusOf(proposal.status.__kind),
+      status: proposalStatusOf(status.__kind),
       approvals: proposal.approved.map((k) => k.toBase58()),
       threshold: ms.threshold,
+      ...(status.__kind === 'Approved'
+        ? { approvedAt: Number(multisig.utils.toBigInt(status.timestamp)) }
+        : {}),
     };
   }
 
@@ -471,6 +490,15 @@ export class SquadsMultisigAdapter implements MultisigProvider {
     const counted = info.approvals.filter((a) => voters.has(a)).length;
     if (counted < ms.threshold) {
       throw new Error(`only ${counted} of ${ms.threshold} required approvals on chain`);
+    }
+    // The program enforces the time lock too; this only gives a clear error.
+    if (info.approvedAt !== undefined) {
+      const executableAt = info.approvedAt + ms.timeLock;
+      if (executableAt > Math.floor(Date.now() / 1000)) {
+        throw new Error(
+          `proposal ${transactionIndex} is time-locked until ${new Date(executableAt * 1000).toISOString()}`,
+        );
+      }
     }
 
     const { blockhash, lastValidBlockHeight } = await this.conn.getLatestBlockhash(this.commitment);
