@@ -7,21 +7,11 @@ import {
   recordApproval,
   markSubmitted,
 } from './treasury';
-import type { TreasuryWalletDescriptor, TransactionProposal, ApprovalRecord } from './lit-client';
+import type { TransactionProposal, ApprovalRecord } from './treasury';
 import type { Member } from './treasury';
+import { makeWalletDescriptor } from './__fixtures__/wallet';
 
-const dummyWallet: TreasuryWalletDescriptor = {
-  pkpEthAddress: '0x123',
-  pkpTokenId: '1',
-  pkpPublicKey: 'pkp-pub',
-  wrappedKeyId: 'wk-1',
-  solanaAddress: 'So11111111111111111111111111111111111111112',
-  network: 'datil-test',
-  createdAt: Date.now(),
-  syncAccountPubkey: 'AC5iW7y9smtbaJehReMYHHiAhhzjp57PDKxqDu39Srt3',
-  syncAccountSecretKey:
-    'avfPBZQVJoW7ZydimkUyAP587DX8MpWyXTpA2yrcQcpkJnxnLLDJek87jyrpmsE3GWUVDhFedeGaJK1STsjpqYX',
-};
+const dummyWallet = makeWalletDescriptor();
 
 const founder: Member = {
   solanaPubkey: 'founder-pubkey',
@@ -33,7 +23,9 @@ function makeProposal(threshold = 2, totalMembers = 3): TransactionProposal {
   return {
     proposalId: 'prop-1',
     treasuryAddress: dummyWallet.solanaAddress,
-    unsignedTxBase64: 'dGVzdA==',
+    multisigAddress: dummyWallet.multisigAddress,
+    transactionIndex: '1',
+    instructionHash: '00'.repeat(32),
     description: 'Test proposal',
     threshold,
     totalMembers,
