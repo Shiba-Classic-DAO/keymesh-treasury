@@ -1,8 +1,8 @@
 import '@testing-library/jest-dom/vitest';
 
 // Polyfill WebCrypto for jsdom / Node test environment
-declare const globalThis: { crypto: Crypto };
-if (!globalThis.crypto || !globalThis.crypto.subtle) {
+const g = globalThis as unknown as { crypto?: Crypto };
+if (!g.crypto || !g.crypto.subtle) {
   const { webcrypto } = await import('node:crypto');
-  globalThis.crypto = webcrypto as Crypto;
+  g.crypto = webcrypto as Crypto;
 }
