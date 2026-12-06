@@ -1,5 +1,13 @@
+// @vitest-environment node
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { Keypair, type Connection } from '@solana/web3.js';
+import {
+  Keypair,
+  Transaction,
+  VersionedTransaction,
+  type Connection,
+  type PublicKey,
+} from '@solana/web3.js';
+import { RECORD_HEADER_SIZE, SPL_RECORD_PROGRAM_ID, encodePayload } from './record-transport';
 import bs58 from 'bs58';
 import {
   createEncryptedBlob,
@@ -196,11 +204,14 @@ describe('verifyRemoteState', () => {
 describe('SolanaStateSync', () => {
   type MockConnection = Pick<
     Connection,
-    | 'getSignaturesForAddress'
-    | 'sendTransaction'
-    | 'confirmTransaction'
-    | 'onLogs'
-    | 'removeOnLogsListener'
+    | 'getAccountInfo'
+    | 'getMinimumBalanceForRentExemption'
+    | 'getLatestBlockhash'
+    | 'sendRawTransaction'
+    | 'getSignatureStatuses'
+    | 'getBlockHeight'
+    | 'onAccountChange'
+    | 'removeAccountChangeListener'
   >;
   let mockConnection: { [K in keyof MockConnection]: ReturnType<typeof vi.fn> };
   let sync: SolanaStateSync;
@@ -212,11 +223,19 @@ describe('SolanaStateSync', () => {
   beforeEach(() => {
     trusted = makeState([alice, bob], 1, syncKey);
     mockConnection = {
-      getSignaturesForAddress: vi.fn().mockResolvedValue([]),
-      sendTransaction: vi.fn().mockResolvedValue('mock-sig'),
-      confirmTransaction: vi.fn().mockResolvedValue({}),
-      onLogs: vi.fn().mockReturnValue(42),
-      removeOnLogsListener: vi.fn(),
+      getAccountInfo: vi.fn().mockResolvedValue(null),
+      getMinimumBalanceForRentExemption: vi.fn().mockResolvedValue(1_000_000),
+      getLatestBlockhash: vi.fn().mockResolvedValue({
+        blockhash: Keypair.generate().publicKey.toBase58(),
+        lastValidBlockHeight: 1,
+      }),
+      sendRawTransaction: vi.fn().mockResolvedValue('mock-sig'),
+      getSignatureStatuses: vi
+        .fn()
+        .mockResolvedValue({ value: [{ err: null, confirmationStatus: 'confirmed' }] }),
+      getBlockHeight: vi.fn().mockResolvedValue(0),
+      onAccountChange: vi.fn().mockReturnValue(42),
+      removeAccountChangeListener: vi.fn().mockResolvedValue(undefined),
     };
     const syncAccount = Keypair.generate();
     sync = new SolanaStateSync({
@@ -241,16 +260,13 @@ describe('SolanaStateSync', () => {
     expect(sync.status()).toBe('idle');
   });
 
-  it('subscribes via onLogs and unsubscribes cleanly', () => {
+  it('subscribes to the record account and unsubscribes cleanly', async () => {
     sync.subscribe(vi.fn());
-    expect(mockConnection.onLogs).toHaveBeenCalledTimes(1);
-    expect(mockConnection.onLogs).toHaveBeenCalledWith(
-      expect.any(Object),
-      expect.any(Function),
-      'confirmed',
-    );
+    await vi.waitFor(() => expect(mockConnection.onAccountChange).toHaveBeenCalledTimes(1));
+    const [address] = mockConnection.onAccountChange.mock.calls[0];
+    expect((address as PublicKey).equals(await sync.recordAddress())).toBe(true);
     sync.unsubscribe();
-    expect(mockConnection.removeOnLogsListener).toHaveBeenCalledWith(42);
+    expect(mockConnection.removeAccountChangeListener).toHaveBeenCalledWith(42);
   });
 
   it('a bad blob with a far-future timestamp does not advance the cursor', async () => {
@@ -288,19 +304,57 @@ describe('SolanaStateSync', () => {
     expect(sync.cursor()).toBe(0);
   });
 
-  it('checkNow adopts a verified blob from the sync account history', async () => {
+  it('checkNow adopts a verified blob from the record account', async () => {
     const onUpdate = vi.fn();
     const blob = await createEncryptedBlob(
       { ...trusted, updatedAt: 3_000 },
       alice.pq.secretKey,
       alice.pq.publicKey,
     );
-    mockConnection.getSignaturesForAddress.mockResolvedValue([
-      { memo: '[1] ' + JSON.stringify(blob) },
-    ]);
+    const payload = encodePayload(new TextEncoder().encode(JSON.stringify(blob)));
+    const data = new Uint8Array(RECORD_HEADER_SIZE + payload.length);
+    data[0] = 1;
+    data.set(payload, RECORD_HEADER_SIZE);
+    mockConnection.getAccountInfo.mockResolvedValue({
+      owner: SPL_RECORD_PROGRAM_ID,
+      data: Buffer.from(data),
+      lamports: 1_000_000,
+      executable: false,
+    });
     sync.subscribe(onUpdate);
     await sync.checkNow();
     expect(onUpdate).toHaveBeenCalled();
     expect(sync.cursor()).toBe(3_000);
+  });
+  it('every transaction publish sends fits into one Solana transaction (1232 bytes)', async () => {
+    const sizes: number[] = [];
+    const measure = (tx: unknown) => {
+      if (tx instanceof VersionedTransaction) sizes.push(tx.serialize().length);
+      else {
+        const legacy = tx as Transaction;
+        legacy.recentBlockhash ??= Keypair.generate().publicKey.toBase58();
+        legacy.feePayer ??= Keypair.generate().publicKey;
+        let n = Infinity;
+        try {
+          n = legacy.serializeMessage().length + 1 + 64 * legacy.signatures.length;
+        } catch {
+          // too large to even build
+        }
+        sizes.push(n);
+      }
+    };
+    for (const fn of ['sendTransaction', 'sendRawTransaction'] as const) {
+      const m = (mockConnection as unknown as Record<string, ReturnType<typeof vi.fn> | undefined>)[
+        fn
+      ];
+      m?.mockImplementation(async (tx: unknown) => {
+        if (tx instanceof Uint8Array) sizes.push(tx.length);
+        else measure(tx);
+        return 'mock-sig';
+      });
+    }
+    await sync.publish(trusted, alice.pq.secretKey, alice.pq.publicKey);
+    expect(sizes.length).toBeGreaterThan(0);
+    for (const n of sizes) expect(n).toBeLessThanOrEqual(1232);
   });
 });

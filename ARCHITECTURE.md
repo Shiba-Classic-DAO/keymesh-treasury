@@ -69,7 +69,7 @@
 │    Multisig account (members, threshold, tx index)                           │
 │    VaultTransaction + Proposal accounts per payment                          │
 │    Vault PDA = treasury address (holds the funds)                            │
-│  Memo program: encrypted state-sync blobs                                    │
+│  SPL Record program: one data account with the encrypted state-sync blob     │
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -139,8 +139,23 @@ proven with a post-quantum signature even if Ed25519 is broken by then.
 
 ### `state-sync.ts`
 
-The treasury state is shared as an AES-256-GCM blob in Memo transactions on a sync account,
-signed with the publisher's ML-DSA-65 key. A remote blob is adopted only if:
+The treasury state is shared as an AES-256-GCM blob in an SPL Record account derived from the
+sync account (`record-transport.ts`), signed with the publisher's ML-DSA-65 key. The blob is
+written in chunks of 900 bytes, its 40-byte head (length, SHA-256) last; a reader that sees a
+half-written record ignores it. Until 06.12.2026 the blob went into a Memo transaction, which
+could never be sent: one blob is several times larger than a whole transaction (1232 bytes),
+the ML-DSA signature alone is 3309 bytes. The unit tests mocked the connection and never
+serialized a transaction; a test now does.
+
+Measured on devnet on 06.12.2026 (`packages/sdk/scripts/devnet-sync-record.ts`): a state with
+3 members and 5 proposals with 2 ML-DSA approvals each is a 270 534-byte blob. Publishing it
+took 329 transactions and 0.697 SOL rent for the record; a second instance read it back and
+verified it, and an overwrite in place verified too. The run cost 0.00195 SOL in fees, the rent
+came back when the record was closed. On the public devnet RPC the first publish took 16
+minutes because of rate limits. The size is the open problem: every approval carries a
+3309-byte signature and its 1952-byte key, both hex-encoded.
+
+A remote blob is adopted only if:
 
 1. its signer key belongs to a member of the locally trusted state;
 2. the decrypted state passes a schema check and its timestamp matches the signed one;

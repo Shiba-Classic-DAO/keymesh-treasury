@@ -8,3 +8,4 @@ export * from './approval-attestation';
 export * from './recovery';
 export * from './state-sync';
 export * from './member-keys';
+export * from './record-transport';

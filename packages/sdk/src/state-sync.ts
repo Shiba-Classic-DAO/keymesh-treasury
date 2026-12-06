@@ -1,8 +1,9 @@
 /**
  * Shared encrypted state sync for KEYMESH Treasury.
  *
- * Each treasury has a dedicated Solana account that stores an encrypted blob
- * of the canonical TreasuryState. The blob is encrypted with AES-256-GCM
+ * Each treasury has a dedicated SPL Record account (derived from the sync
+ * account, see `record-transport.ts`) that stores an encrypted blob of the
+ * canonical TreasuryState. The blob is encrypted with AES-256-GCM
  * using a syncKey that lives inside TreasuryState, so every member who has
  * the state locally can also decrypt the remote copy.
  *
@@ -35,14 +36,24 @@ import {
   Connection,
   Keypair,
   PublicKey,
-  Transaction,
+  SystemProgram,
   TransactionInstruction,
+  TransactionMessage,
+  VersionedTransaction,
 } from '@solana/web3.js';
 import bs58 from 'bs58';
 import { sha256 } from '@noble/hashes/sha2';
 import { aesGcmEncrypt, aesGcmDecrypt, mlDsaSign, mlDsaVerify, toHex, fromHex } from './pq-crypto';
 import type { ConfigAttestation, TreasuryState } from './treasury';
 import { keySlotFills } from './member-keys';
+import {
+  PAYLOAD_HEAD_SIZE,
+  RECORD_HEADER_SIZE,
+  SPL_RECORD_PROGRAM_ID,
+  decodeRecord,
+  planRecordWrite,
+  recordAddress,
+} from './record-transport';
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Blob format — versioned so future migrations are graceful
@@ -84,7 +95,7 @@ export interface StateSyncChannel {
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
-// SolanaStateSync — stores the encrypted blob via Solana Memo transactions
+// SolanaStateSync — stores the encrypted blob in an SPL Record account
 // ──────────────────────────────────────────────────────────────────────────────
 
 export interface SolanaStateSyncOptions {
@@ -100,6 +111,8 @@ export interface SolanaStateSyncOptions {
    * trusted state no remote blob is adopted.
    */
   getTrustedState: () => TreasuryState | null;
+  /** Use this connection instead of one built from `rpcUrl` (pacing, tests). */
+  connection?: Connection;
 }
 
 export class SolanaStateSync implements StateSyncChannel {
@@ -108,15 +121,18 @@ export class SolanaStateSync implements StateSyncChannel {
   private readonly syncPubkey: PublicKey;
   private readonly syncKey: Uint8Array;
   private readonly getTrustedState: () => TreasuryState | null;
-  private logSubscriptionId: number | null = null;
+  private accountSubscriptionId: number | null = null;
   private onUpdate: ((state: TreasuryState) => void) | null = null;
   private currentStatus: SyncStatus = 'idle';
   private lastKnownUpdatedAt = 0;
 
   constructor(opts: SolanaStateSyncOptions) {
-    this.conn = new Connection(opts.rpcUrl, 'confirmed');
+    this.conn = opts.connection ?? new Connection(opts.rpcUrl, 'confirmed');
     this.syncKeypair = Keypair.fromSecretKey(bs58.decode(opts.syncAccountSecretKey));
     this.syncPubkey = new PublicKey(opts.syncAccountPubkey);
+    if (!this.syncKeypair.publicKey.equals(this.syncPubkey)) {
+      throw new Error('sync account secret key does not match its public key');
+    }
     this.syncKey = fromHex(opts.syncKey);
     this.getTrustedState = opts.getTrustedState;
   }
@@ -130,6 +146,11 @@ export class SolanaStateSync implements StateSyncChannel {
     return this.lastKnownUpdatedAt;
   }
 
+  /** The SPL Record account that holds the blob (derived from the sync account). */
+  recordAddress(): PublicKey {
+    return recordAddress(this.syncPubkey);
+  }
+
   async publish(
     state: TreasuryState,
     signerPqSecretKey: Uint8Array,
@@ -138,8 +159,7 @@ export class SolanaStateSync implements StateSyncChannel {
     this.currentStatus = 'syncing';
     try {
       const blob = await createEncryptedBlob(state, signerPqSecretKey, signerPqPublicKey);
-      const memoText = JSON.stringify(blob);
-      await this.writeMemo(memoText);
+      await this.writeRecord(new TextEncoder().encode(JSON.stringify(blob)));
       this.lastKnownUpdatedAt = Math.max(this.lastKnownUpdatedAt, state.updatedAt);
       this.currentStatus = 'idle';
     } catch (err) {
@@ -150,26 +170,22 @@ export class SolanaStateSync implements StateSyncChannel {
 
   subscribe(onUpdate: (state: TreasuryState) => void): void {
     this.onUpdate = onUpdate;
-
-    // Use Solana WebSocket logs subscription for push-based updates.
-    // We filter for transactions that mention the sync account.
-    this.logSubscriptionId = this.conn.onLogs(
-      this.syncPubkey,
-      (logs) => {
-        // The Memo program emits the memo text in the log output.
-        void this.handleLogUpdate(logs.logs);
+    this.accountSubscriptionId = this.conn.onAccountChange(
+      this.recordAddress(),
+      (info) => {
+        const blob = parseRecordBlob(info.data);
+        if (blob) void this.ingestBlob(blob);
       },
-      'confirmed',
+      { commitment: 'confirmed' },
     );
-
     // One initial fetch in case updates arrived while we were offline.
     void this.checkNow();
   }
 
   unsubscribe(): void {
-    if (this.logSubscriptionId !== null) {
-      this.conn.removeOnLogsListener(this.logSubscriptionId);
-      this.logSubscriptionId = null;
+    if (this.accountSubscriptionId !== null) {
+      void this.conn.removeAccountChangeListener(this.accountSubscriptionId);
+      this.accountSubscriptionId = null;
     }
     this.onUpdate = null;
   }
@@ -211,56 +227,91 @@ export class SolanaStateSync implements StateSyncChannel {
     return true;
   }
 
-  private async handleLogUpdate(logLines: string[]): Promise<void> {
-    if (!this.onUpdate) return;
-    for (const line of logLines) {
-      const jsonStart = line.indexOf('{');
-      if (jsonStart === -1) continue;
-      let blob: EncryptedStateBlob;
-      try {
-        blob = JSON.parse(line.slice(jsonStart));
-      } catch {
-        continue;
-      }
-      if (blob?.v !== STATE_BLOB_VERSION) continue;
-      await this.ingestBlob(blob);
-    }
+  /** The blob currently stored in the record, or null (none, half written, foreign). */
+  async fetchLatestBlob(): Promise<EncryptedStateBlob | null> {
+    const info = await this.conn.getAccountInfo(this.recordAddress(), 'confirmed');
+    if (!info || !info.owner.equals(SPL_RECORD_PROGRAM_ID)) return null;
+    return parseRecordBlob(info.data);
   }
 
   // ─── internal helpers ───
 
-  private async writeMemo(memoText: string): Promise<string> {
-    const memoProgram = new PublicKey('MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr');
-    const data = Buffer.from(memoText, 'utf-8');
-    const tx = new Transaction().add(
-      new TransactionInstruction({
-        keys: [{ pubkey: this.syncKeypair.publicKey, isSigner: true, isWritable: false }],
-        programId: memoProgram,
-        data,
-      }),
+  private async writeRecord(body: Uint8Array): Promise<void> {
+    const record = this.recordAddress();
+    const info = await this.conn.getAccountInfo(record, 'confirmed');
+    if (info && !info.owner.equals(SPL_RECORD_PROGRAM_ID)) {
+      throw new Error(`record account ${record.toBase58()} is not owned by the SPL Record program`);
+    }
+    const currentCapacity = info ? info.data.length - RECORD_HEADER_SIZE : null;
+    const finalCapacity = Math.max(currentCapacity ?? 0, PAYLOAD_HEAD_SIZE + body.length);
+    const rent = await this.conn.getMinimumBalanceForRentExemption(
+      RECORD_HEADER_SIZE + finalCapacity,
     );
-    const signature = await this.conn.sendTransaction(tx, [this.syncKeypair], {
+    const plan = planRecordWrite({
+      syncAccount: this.syncPubkey,
+      record,
+      body,
+      currentCapacity,
+      createLamports: rent,
+    });
+    if (info && info.lamports < rent) {
+      // Growing the record needs more rent; pay it before the first reallocate.
+      plan.transactions.unshift([
+        SystemProgram.transfer({
+          fromPubkey: this.syncPubkey,
+          toPubkey: record,
+          lamports: rent - info.lamports,
+        }),
+      ]);
+    }
+    for (const ixs of plan.transactions) await this.send(ixs);
+  }
+
+  private async send(ixs: TransactionInstruction[]): Promise<string> {
+    const { blockhash, lastValidBlockHeight } = await this.conn.getLatestBlockhash('confirmed');
+    const tx = new VersionedTransaction(
+      new TransactionMessage({
+        payerKey: this.syncPubkey,
+        recentBlockhash: blockhash,
+        instructions: ixs,
+      }).compileToV0Message(),
+    );
+    tx.sign([this.syncKeypair]);
+    const signature = await this.conn.sendRawTransaction(tx.serialize(), {
       skipPreflight: false,
       preflightCommitment: 'confirmed',
     });
-    await this.conn.confirmTransaction(signature, 'confirmed');
+    await this.waitConfirmed(signature, lastValidBlockHeight);
     return signature;
   }
 
-  /** Fetch the latest raw blob without decrypting. Useful when the consumer holds the syncKey. */
-  async fetchLatestBlob(): Promise<EncryptedStateBlob | null> {
-    const sigs = await this.conn.getSignaturesForAddress(this.syncPubkey, { limit: 20 });
-    for (const sigInfo of sigs) {
-      if (!sigInfo.memo) continue;
-      try {
-        const clean = sigInfo.memo.replace(/^\[\d+\]\s*/, '');
-        const blob: EncryptedStateBlob = JSON.parse(clean);
-        if (blob.v !== STATE_BLOB_VERSION) continue;
-        return blob;
-      } catch {
-        continue;
+  /**
+   * Poll the signature status instead of a websocket subscription: a publish
+   * sends dozens of transactions, and public RPCs refuse that many websocket
+   * subscriptions (HTTP 429, measured on devnet 06.12.2026).
+   */
+  private async waitConfirmed(signature: string, lastValidBlockHeight: number): Promise<void> {
+    for (;;) {
+      const { value } = await this.conn.getSignatureStatuses([signature]);
+      const st = value[0];
+      if (st?.err) throw new Error(`transaction ${signature} failed: ${JSON.stringify(st.err)}`);
+      if (st?.confirmationStatus === 'confirmed' || st?.confirmationStatus === 'finalized') return;
+      if ((await this.conn.getBlockHeight('confirmed')) > lastValidBlockHeight) {
+        throw new Error(`transaction ${signature} expired before confirmation`);
       }
+      await new Promise((r) => setTimeout(r, 500));
     }
+  }
+}
+
+/** Parse the blob stored in a record account's raw data; null if absent or invalid. */
+export function parseRecordBlob(accountData: Uint8Array): EncryptedStateBlob | null {
+  const body = decodeRecord(accountData);
+  if (!body) return null;
+  try {
+    const blob = JSON.parse(new TextDecoder().decode(body)) as EncryptedStateBlob;
+    return blob?.v === STATE_BLOB_VERSION ? blob : null;
+  } catch {
     return null;
   }
 }

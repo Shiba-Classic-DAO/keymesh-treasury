@@ -58,11 +58,16 @@ See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the design in full.
   execute (unit tests run the real SDK builders against an in-memory connection)
 - ML-DSA-65 approval attestations and a quorum check that takes members and threshold from
   the on-chain multisig account
-- Encrypted state sync with signer, schema and M-of-N config checks
+- Encrypted state sync with signer, schema and M-of-N config checks, stored in an SPL Record
+  account (until 06.12.2026 it used Memo transactions and could not actually be sent; see
+  `ARCHITECTURE.md`)
 - Member onboarding with a per-device ML-DSA keypair, recovery share export and import
 
 **Not done yet:**
 
+- Smaller state. A realistic state (3 members, 5 proposals) measured 270 KB on devnet:
+  329 transactions and 0.7 SOL rent, refunded on close. Dropping the per-approval key,
+  binary encoding and pruning finished proposals are the next steps.
 - Changing members or threshold after creation. On Squads this is a config transaction
   voted M-of-N; the UI does not offer it yet.
 - Collecting invitees' keys in the app. The SDK has key cards (`member-keys.ts`): the
