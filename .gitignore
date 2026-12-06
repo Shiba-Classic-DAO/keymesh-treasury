@@ -24,3 +24,6 @@ Thumbs.db
 !.env.example
 .husky/_
 packages/sdk/src_backup/
+
+# TypeScript incremental build info (written by tsc -b)
+*.tsbuildinfo
