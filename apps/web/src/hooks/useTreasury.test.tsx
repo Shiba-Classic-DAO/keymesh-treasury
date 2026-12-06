@@ -14,12 +14,16 @@ vi.mock('@solana/web3.js', () => ({
       getSignaturesForAddress: vi.fn().mockResolvedValue([]),
       sendTransaction: vi.fn().mockResolvedValue('tx-sig'),
       getMinimumBalanceForRentExemption: vi.fn().mockResolvedValue(100),
-      onLogs: vi.fn().mockReturnValue(42),
-      removeOnLogsListener: vi.fn(),
+      onAccountChange: vi.fn().mockReturnValue(42),
+      removeAccountChangeListener: vi.fn().mockResolvedValue(undefined),
     };
   }),
   PublicKey: vi.fn(function (key: string) {
-    return { toBase58: () => key, toBytes: () => new Uint8Array(32) };
+    return {
+      toBase58: () => key,
+      toBytes: () => new Uint8Array(32),
+      equals: (other: { toBase58: () => string }) => other.toBase58() === key,
+    };
   }),
   Transaction: vi.fn(function () {
     return {
@@ -36,11 +40,17 @@ vi.mock('@solana/web3.js', () => ({
   VersionedTransaction: vi.fn(),
   Keypair: {
     generate: vi.fn().mockReturnValue({
-      publicKey: { toBase58: () => 'mock-solana-address' },
+      publicKey: {
+        toBase58: () => 'mock-solana-address',
+        equals: (other: { toBase58: () => string }) => other.toBase58() === 'mock-solana-address',
+      },
       secretKey: new Uint8Array(32),
     }),
     fromSecretKey: vi.fn().mockReturnValue({
-      publicKey: { toBase58: () => 'mock-solana-address' },
+      publicKey: {
+        toBase58: () => 'mock-solana-address',
+        equals: (other: { toBase58: () => string }) => other.toBase58() === 'mock-solana-address',
+      },
       secretKey: new Uint8Array(32),
     }),
   },
@@ -61,7 +71,7 @@ describe('useTreasury', () => {
     programId: 'SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf',
     network: 'solana-devnet' as const,
     createdAt: Date.now(),
-    syncAccountPubkey: 'syncAccount123',
+    syncAccountPubkey: 'mock-solana-address',
     // base58 of 64 bytes of 0x07, not a real key
     syncAccountSecretKey:
       '99eUso3aSbE9tqGSTXzo3TLfKb9RkMTURrHKQ1K7Zh3BbeqPevr5E1iCbpTjqHuTFLtfxTTD5ekfVuZFzQyEQf8',
