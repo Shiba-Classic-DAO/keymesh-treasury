@@ -7,3 +7,4 @@ export * from './squads-adapter';
 export * from './approval-attestation';
 export * from './recovery';
 export * from './state-sync';
+export * from './member-keys';

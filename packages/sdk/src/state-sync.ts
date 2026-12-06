@@ -16,6 +16,10 @@
  *   3. If the remote state changes the configuration (wallet, members,
  *      threshold, syncKey), it must carry ML-DSA config attestations from at
  *      least `threshold` distinct members of the trusted configuration.
+ *   3a. Exception: a state that only fills EMPTY key slots of existing
+ *      members, each backed by a valid key card (`member-keys.ts`), needs no
+ *      M-of-N. Rule 1 still holds: a trusted member publishes it, because an
+ *      invitee has no syncKey yet and cannot write a blob.
  *   4. The cursor (`lastKnownUpdatedAt`) only advances after 1-3 succeed, so a
  *      bad blob with a far-future timestamp cannot block later valid updates.
  *
@@ -23,9 +27,8 @@
  *
  * Known gap: the syncKey is shared by all members and is not rotated when a
  * member is removed, so a removed member can still read (not write) later
- * state. Rotation needs a way to deliver the new key to each remaining member
- * (for example sealed to a per-member ML-KEM key); members have no ML-KEM key
- * in the state model yet.
+ * state. Members now carry an ML-KEM key (`member-keys.ts`); sealing the
+ * rotated key to each remaining member is not built yet.
  */
 
 import {
@@ -39,6 +42,7 @@ import bs58 from 'bs58';
 import { sha256 } from '@noble/hashes/sha2';
 import { aesGcmEncrypt, aesGcmDecrypt, mlDsaSign, mlDsaVerify, toHex, fromHex } from './pq-crypto';
 import type { ConfigAttestation, TreasuryState } from './treasury';
+import { keySlotFills } from './member-keys';
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Blob format — versioned so future migrations are graceful
@@ -353,6 +357,7 @@ export function assertTreasuryStateShape(x: unknown): asserts x is TreasuryState
     }
     const mm = m as Record<string, unknown>;
     if (mm.pqPublicKey !== undefined && !isStr(mm.pqPublicKey)) fail('member.pqPublicKey');
+    if (mm.kemPublicKey !== undefined && !isStr(mm.kemPublicKey)) fail('member.kemPublicKey');
   }
   const members = s.members as { solanaPubkey: string }[];
   if (new Set(members.map((m) => m.solanaPubkey)).size !== members.length) {
@@ -374,9 +379,11 @@ export function assertTreasuryStateShape(x: unknown): asserts x is TreasuryState
       if (!isObj(a) || !isStr(a.memberPubkey) || !isStr(a.pqSignature)) fail('configAttestation');
     }
   }
+  if (s.keyCards !== undefined && !isObj(s.keyCards)) fail('keyCards');
 }
 
-const CONFIG_DOMAIN = 'keymesh/treasury-config/v1';
+// v2: members carry their ML-KEM key. A v1 attestation does not verify under v2.
+const CONFIG_DOMAIN = 'keymesh/treasury-config/v2';
 
 function canonicalJson(x: unknown): string {
   if (Array.isArray(x)) return '[' + x.map(canonicalJson).join(',') + ']';
@@ -395,7 +402,7 @@ function canonicalJson(x: unknown): string {
 
 /**
  * SHA-256 over the configuration of a treasury state: wallet, members
- * (key, PQ key, label), threshold and syncKey. Proposals and timestamps are
+ * (key, ML-DSA key, ML-KEM key, label), threshold and syncKey. Proposals and timestamps are
  * not part of it.
  */
 export function configDigest(state: TreasuryState): Uint8Array {
@@ -403,6 +410,7 @@ export function configDigest(state: TreasuryState): Uint8Array {
     .map((m) => ({
       solanaPubkey: m.solanaPubkey,
       pqPublicKey: m.pqPublicKey ?? '',
+      kemPublicKey: m.kemPublicKey ?? '',
       label: m.label,
     }))
     .sort((a, b) =>
@@ -477,6 +485,9 @@ export async function verifyRemoteState(
   if (decoded.updatedAt !== blob.updatedAt) throw new Error('blob timestamp mismatch');
 
   if (!sameBytes(configDigest(decoded), configDigest(trusted))) {
+    // Empty-slot fill backed by key cards: no M-of-N needed (member-keys.ts).
+    const fills = keySlotFills(decoded, trusted);
+    if (fills && fills.length > 0) return decoded;
     const approvals = countConfigApprovals(decoded, trusted);
     if (approvals < trusted.threshold) {
       throw new Error(

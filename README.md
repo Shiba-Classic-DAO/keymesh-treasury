@@ -65,11 +65,11 @@ See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the design in full.
 
 - Changing members or threshold after creation. On Squads this is a config transaction
   voted M-of-N; the UI does not offer it yet.
-- Collecting invitees' ML-DSA keys. Setup only takes their Solana addresses, so invited
-  members have no `pqPublicKey` in the local registry. Until that exists, with M ≥ 2 the
-  ML-DSA approval quorum can never be met, a state blob published by an invitee is
-  rejected, and a state change that would add their keys cannot collect M config
-  signatures. On-chain approvals and execution are not affected.
+- Collecting invitees' keys in the app. The SDK has key cards (`member-keys.ts`): the
+  invitee signs its new ML-DSA and ML-KEM keys with its wallet and with the ML-DSA key,
+  an existing member applies the card and publishes the state, and a synced state that
+  only fills empty key slots is accepted without M-of-N. The app does not create or
+  import cards yet, so invited members still have no `pqPublicKey` there.
 - Rotating the state-sync key when a member leaves (see "Security notes").
 
 ## Quickstart
@@ -176,8 +176,10 @@ keymesh-treasury/
   never with the key a record carries.
 - The state-sync key is shared by all members and is not rotated when a member is removed,
   so a removed member can still read later state (not write it). Rotating it needs a way to
-  hand the new key to each remaining member, for example sealed to a per-member ML-KEM key,
-  which the member model does not have yet.
+  hand the new key to each remaining member, sealed to their ML-KEM key. Members carry
+  that key now (`kemPublicKey`); the sealing is not built yet.
+- The first valid key card for an empty slot wins. Whoever holds the wallet key of a
+  member without PQ keys can occupy that slot; the members undo it only by M-of-N.
 - The state-sync account's secret key is part of the shared state. That is acceptable for a
   devnet proof of concept only.
 

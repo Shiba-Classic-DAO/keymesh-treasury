@@ -145,11 +145,22 @@ signed with the publisher's ML-DSA-65 key. A remote blob is adopted only if:
 1. its signer key belongs to a member of the locally trusted state;
 2. the decrypted state passes a schema check and its timestamp matches the signed one;
 3. a change of wallet, members, threshold or syncKey carries ML-DSA config attestations
-   (`configDigest`, `signConfig`) from at least `threshold` members of the trusted state.
+   (`configDigest`, `signConfig`, domain `keymesh/treasury-config/v2`) from at least
+   `threshold` members of the trusted state. Exception: a state that only fills EMPTY key
+   slots, each backed by a valid key card in `keyCards`, needs no attestations
+   (`member-keys.ts`, `keySlotFills`). It is still published by a trusted member.
 
 The cursor advances only after these checks, so a bad blob with a far-future timestamp
-cannot block later updates. Known gap: the syncKey is not rotated when a member is removed
-(no per-member ML-KEM key to deliver a new one yet).
+cannot block later updates. Known gap: the syncKey is not rotated when a member is removed.
+Members carry an ML-KEM key (`kemPublicKey`) to deliver a new one; the sealing is not built yet.
+
+### `member-keys.ts`
+
+Key cards: an invitee binds its ML-DSA and ML-KEM public keys to its Solana address with an
+Ed25519 wallet signature and an ML-DSA proof of possession over
+`keymesh/member-keys/v1 | address | ML-DSA key | ML-KEM key | issuedAt`. `applyKeyCard` fills
+only empty slots; a key that is set changes only by M-of-N. The ML-KEM key has no proof of
+possession (a KEM key cannot sign); a wrong one only locks out its owner.
 
 ### `solana-client.ts`
 

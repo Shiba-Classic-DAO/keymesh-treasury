@@ -11,6 +11,7 @@
  */
 
 import type { ChainId } from './abstractions';
+import type { MemberKeyCard } from './member-keys';
 
 /**
  * Identity of the treasury on chain: a Squads v4 multisig and its vault.
@@ -79,6 +80,11 @@ export interface Member {
   label: string;
   /** ML-DSA-65 public key (hex) — for PQ-hardened off-chain attestations. */
   pqPublicKey?: string;
+  /**
+   * ML-KEM-768 public key (hex). The rotated sync key is sealed to it when a
+   * member is removed. Set together with `pqPublicKey`, see `member-keys.ts`.
+   */
+  kemPublicKey?: string;
   /** When the member joined. */
   joinedAt: number;
 }
@@ -121,6 +127,11 @@ export interface TreasuryState {
    * members of the locally trusted configuration. See `state-sync.ts`.
    */
   configAttestations?: ConfigAttestation[];
+  /**
+   * Key cards of members who brought in their PQ keys after being added
+   * (Solana key -> card). They back an empty-slot fill, see `member-keys.ts`.
+   */
+  keyCards?: Record<string, MemberKeyCard>;
 }
 
 export interface ConfigAttestation {
