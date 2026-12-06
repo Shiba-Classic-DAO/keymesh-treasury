@@ -9,7 +9,23 @@
  * The blob is additionally signed with ML-DSA-65 by the member who publishes
  * the change, providing off-chain attestation of the state revision.
  *
+ * Trust rules for a remote blob (see `verifyRemoteState`):
+ *   1. The signer's ML-DSA key must belong to a member of the locally trusted
+ *      state. The key the blob carries is only used to look that member up.
+ *   2. The decrypted state must pass a schema check.
+ *   3. If the remote state changes the configuration (wallet, members,
+ *      threshold, syncKey), it must carry ML-DSA config attestations from at
+ *      least `threshold` distinct members of the trusted configuration.
+ *   4. The cursor (`lastKnownUpdatedAt`) only advances after 1-3 succeed, so a
+ *      bad blob with a far-future timestamp cannot block later valid updates.
+ *
  * Conflict resolution is last-write-wins based on TreasuryState.updatedAt.
+ *
+ * Known gap: the syncKey is shared by all members and is not rotated when a
+ * member is removed, so a removed member can still read (not write) later
+ * state. Rotation needs a way to deliver the new key to each remaining member
+ * (for example sealed to a per-member ML-KEM key); members have no ML-KEM key
+ * in the state model yet.
  */
 
 import {
@@ -20,8 +36,9 @@ import {
   TransactionInstruction,
 } from '@solana/web3.js';
 import bs58 from 'bs58';
+import { sha256 } from '@noble/hashes/sha2';
 import { aesGcmEncrypt, aesGcmDecrypt, mlDsaSign, mlDsaVerify, toHex, fromHex } from './pq-crypto';
-import type { TreasuryState } from './treasury';
+import type { ConfigAttestation, TreasuryState } from './treasury';
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Blob format — versioned so future migrations are graceful
@@ -47,7 +64,11 @@ export type SyncStatus = 'idle' | 'syncing' | 'offline' | 'error';
 
 export interface StateSyncChannel {
   /** Publish the current treasury state to the shared channel. */
-  publish(state: TreasuryState, signerPqSecretKey: Uint8Array, signerPqPublicKey: Uint8Array): Promise<void>;
+  publish(
+    state: TreasuryState,
+    signerPqSecretKey: Uint8Array,
+    signerPqPublicKey: Uint8Array,
+  ): Promise<void>;
   /** Start polling for remote updates. Calls onUpdate when a newer state is found. */
   subscribe(onUpdate: (state: TreasuryState) => void): void;
   /** Stop polling. */
@@ -68,6 +89,13 @@ export interface SolanaStateSyncOptions {
   syncAccountSecretKey: string;
   /** The 32-byte sync key (hex string) used to decrypt remote state blobs. */
   syncKey: string;
+  /**
+   * Returns the locally trusted state. Remote blobs are verified against it:
+   * the signer must be one of its members, and a change of members, threshold,
+   * wallet or syncKey needs M-of-N signatures of its members. Without a
+   * trusted state no remote blob is adopted.
+   */
+  getTrustedState: () => TreasuryState | null;
 }
 
 export class SolanaStateSync implements StateSyncChannel {
@@ -75,6 +103,7 @@ export class SolanaStateSync implements StateSyncChannel {
   private readonly syncKeypair: Keypair;
   private readonly syncPubkey: PublicKey;
   private readonly syncKey: Uint8Array;
+  private readonly getTrustedState: () => TreasuryState | null;
   private logSubscriptionId: number | null = null;
   private onUpdate: ((state: TreasuryState) => void) | null = null;
   private currentStatus: SyncStatus = 'idle';
@@ -85,10 +114,16 @@ export class SolanaStateSync implements StateSyncChannel {
     this.syncKeypair = Keypair.fromSecretKey(bs58.decode(opts.syncAccountSecretKey));
     this.syncPubkey = new PublicKey(opts.syncAccountPubkey);
     this.syncKey = fromHex(opts.syncKey);
+    this.getTrustedState = opts.getTrustedState;
   }
 
   status(): SyncStatus {
     return this.currentStatus;
+  }
+
+  /** Timestamp of the newest remote state that passed verification. */
+  cursor(): number {
+    return this.lastKnownUpdatedAt;
   }
 
   async publish(
@@ -101,7 +136,7 @@ export class SolanaStateSync implements StateSyncChannel {
       const blob = await createEncryptedBlob(state, signerPqSecretKey, signerPqPublicKey);
       const memoText = JSON.stringify(blob);
       await this.writeMemo(memoText);
-      this.lastKnownUpdatedAt = state.updatedAt;
+      this.lastKnownUpdatedAt = Math.max(this.lastKnownUpdatedAt, state.updatedAt);
       this.currentStatus = 'idle';
     } catch (err) {
       this.currentStatus = 'error';
@@ -118,7 +153,6 @@ export class SolanaStateSync implements StateSyncChannel {
       this.syncPubkey,
       (logs) => {
         // The Memo program emits the memo text in the log output.
-        // We look for a JSON blob inside the logs.
         void this.handleLogUpdate(logs.logs);
       },
       'confirmed',
@@ -141,36 +175,51 @@ export class SolanaStateSync implements StateSyncChannel {
     this.currentStatus = 'syncing';
     try {
       const blob = await this.fetchLatestBlob();
-      if (blob && blob.updatedAt > this.lastKnownUpdatedAt) {
-        // We can't decrypt here without syncKey — let the consumer handle it.
-        // For now we just mark status; the consumer should call openEncryptedBlob.
-        // In a full implementation the consumer passes syncKey into subscribe.
-        this.currentStatus = 'idle';
-      }
-      this.currentStatus = typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'idle';
+      if (blob) await this.ingestBlob(blob);
+      this.currentStatus =
+        typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'idle';
     } catch {
-      this.currentStatus = typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'error';
+      this.currentStatus =
+        typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'error';
     }
+  }
+
+  /**
+   * The one path every remote blob takes. Verifies the blob against the
+   * trusted local state and only then advances the cursor and hands the state
+   * to the consumer. Returns true if the state was adopted.
+   */
+  async ingestBlob(blob: EncryptedStateBlob): Promise<boolean> {
+    if (!this.onUpdate) return false;
+    if (typeof blob.updatedAt !== 'number' || blob.updatedAt <= this.lastKnownUpdatedAt) {
+      return false;
+    }
+    const trusted = this.getTrustedState();
+    if (!trusted) return false;
+    let state: TreasuryState;
+    try {
+      state = await verifyRemoteState(blob, this.syncKey, trusted);
+    } catch {
+      return false;
+    }
+    this.lastKnownUpdatedAt = blob.updatedAt;
+    this.onUpdate(state);
+    return true;
   }
 
   private async handleLogUpdate(logLines: string[]): Promise<void> {
     if (!this.onUpdate) return;
     for (const line of logLines) {
+      const jsonStart = line.indexOf('{');
+      if (jsonStart === -1) continue;
+      let blob: EncryptedStateBlob;
       try {
-        // Memo program logs contain the JSON blob inline.
-        const jsonStart = line.indexOf('{');
-        if (jsonStart === -1) continue;
-        const candidate = line.slice(jsonStart);
-        const blob: EncryptedStateBlob = JSON.parse(candidate);
-        if (blob.v !== STATE_BLOB_VERSION) continue;
-        if (blob.updatedAt > this.lastKnownUpdatedAt) {
-          this.lastKnownUpdatedAt = blob.updatedAt;
-          const state = await openEncryptedBlob(blob, this.syncKey);
-          this.onUpdate(state);
-        }
+        blob = JSON.parse(line.slice(jsonStart));
       } catch {
         continue;
       }
+      if (blob?.v !== STATE_BLOB_VERSION) continue;
+      await this.ingestBlob(blob);
     }
   }
 
@@ -192,33 +241,6 @@ export class SolanaStateSync implements StateSyncChannel {
     });
     await this.conn.confirmTransaction(signature, 'confirmed');
     return signature;
-  }
-
-  private async fetchLatestState(): Promise<TreasuryState | null> {
-    // Fetch recent signatures for the sync account
-    const sigs = await this.conn.getSignaturesForAddress(this.syncPubkey, { limit: 20 });
-    for (const sigInfo of sigs) {
-      if (!sigInfo.memo) continue;
-      try {
-        // Solana RPC prefixes memos with [index]; strip it.
-        const clean = sigInfo.memo.replace(/^\[\d+\]\s*/, '');
-        const blob: EncryptedStateBlob = JSON.parse(clean);
-        if (blob.v !== STATE_BLOB_VERSION) continue;
-        // We return the blob here but we can't decrypt without the syncKey.
-        // The caller is expected to provide a decryption function or the syncKey
-        // through context. Since this is internal, we return the raw blob
-        // and let the consumer layer handle decryption.
-        // However, for the interface contract we need to return TreasuryState.
-        // We compromise: return a "meta" state with just updatedAt so the consumer
-        // knows a newer state exists and can fetch + decrypt it explicitly.
-        // BETTER: expose fetchLatestBlob() and let consumer decrypt.
-        // For now, return null to avoid interface mismatch.
-        return null;
-      } catch {
-        continue;
-      }
-    }
-    return null;
   }
 
   /** Fetch the latest raw blob without decrypting. Useful when the consumer holds the syncKey. */
@@ -268,19 +290,199 @@ export async function createEncryptedBlob(
   };
 }
 
+/**
+ * Check the blob signature against a given ML-DSA public key and decrypt.
+ * The caller decides which key is trusted; see `verifyRemoteState`.
+ */
 export async function openEncryptedBlob(
   blob: EncryptedStateBlob,
   syncKey: Uint8Array,
-): Promise<TreasuryState> {
+  trustedSignerPqPublicKey: Uint8Array,
+): Promise<unknown> {
   if (blob.v !== STATE_BLOB_VERSION) {
     throw new Error(`unsupported blob version ${blob.v}`);
   }
   const signPayload = new TextEncoder().encode(
     blob.ciphertext + ':' + blob.iv + ':' + String(blob.updatedAt),
   );
-  const sigValid = mlDsaVerify(fromHex(blob.pqPublicKey), signPayload, fromHex(blob.pqSignature));
+  const sigValid = mlDsaVerify(trustedSignerPqPublicKey, signPayload, fromHex(blob.pqSignature));
   if (!sigValid) throw new Error('blob signature invalid');
 
   const plaintext = await aesGcmDecrypt(syncKey, fromHex(blob.ciphertext), fromHex(blob.iv));
-  return JSON.parse(new TextDecoder().decode(plaintext)) as TreasuryState;
+  return JSON.parse(new TextDecoder().decode(plaintext));
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Remote state verification
+// ──────────────────────────────────────────────────────────────────────────────
+
+const isStr = (x: unknown): x is string => typeof x === 'string';
+const isNum = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
+const isObj = (x: unknown): x is Record<string, unknown> =>
+  typeof x === 'object' && x !== null && !Array.isArray(x);
+
+/** Structural check of a decrypted state. Throws with the first problem found. */
+export function assertTreasuryStateShape(x: unknown): asserts x is TreasuryState {
+  const fail = (what: string): never => {
+    throw new Error(`invalid treasury state: ${what}`);
+  };
+  if (!isObj(x)) fail('not an object');
+  const s = x as Record<string, unknown>;
+  const w = s.wallet;
+  if (!isObj(w)) fail('wallet');
+  const wallet = w as Record<string, unknown>;
+  for (const k of [
+    'multisigAddress',
+    'createKey',
+    'solanaAddress',
+    'programId',
+    'network',
+    'syncAccountPubkey',
+    'syncAccountSecretKey',
+  ]) {
+    if (!isStr(wallet[k])) fail(`wallet.${k}`);
+  }
+  if (wallet.network !== 'solana-devnet' && wallet.network !== 'solana-mainnet') {
+    fail('wallet.network');
+  }
+  if (!isNum(wallet.vaultIndex) || !isNum(wallet.createdAt)) fail('wallet numbers');
+  if (!Array.isArray(s.members) || s.members.length === 0) fail('members');
+  for (const m of s.members as unknown[]) {
+    if (!isObj(m) || !isStr(m.solanaPubkey) || !isStr(m.label) || !isNum(m.joinedAt)) {
+      fail('member');
+    }
+    const mm = m as Record<string, unknown>;
+    if (mm.pqPublicKey !== undefined && !isStr(mm.pqPublicKey)) fail('member.pqPublicKey');
+  }
+  const members = s.members as { solanaPubkey: string }[];
+  if (new Set(members.map((m) => m.solanaPubkey)).size !== members.length) {
+    fail('duplicate member');
+  }
+  if (!Number.isInteger(s.threshold) || (s.threshold as number) < 1) fail('threshold');
+  if ((s.threshold as number) > members.length) fail('threshold exceeds members');
+  if (!isNum(s.epoch) || !isNum(s.updatedAt)) fail('epoch/updatedAt');
+  if (!isStr(s.syncKey) || !/^[0-9a-f]{64}$/i.test(s.syncKey)) fail('syncKey');
+  if (!isObj(s.proposals)) fail('proposals');
+  for (const ps of Object.values(s.proposals as Record<string, unknown>)) {
+    if (!isObj(ps) || !isObj(ps.proposal) || !Array.isArray(ps.approvals) || !isStr(ps.status)) {
+      fail('proposal');
+    }
+  }
+  if (s.configAttestations !== undefined) {
+    if (!Array.isArray(s.configAttestations)) fail('configAttestations');
+    for (const a of s.configAttestations as unknown[]) {
+      if (!isObj(a) || !isStr(a.memberPubkey) || !isStr(a.pqSignature)) fail('configAttestation');
+    }
+  }
+}
+
+const CONFIG_DOMAIN = 'keymesh/treasury-config/v1';
+
+function canonicalJson(x: unknown): string {
+  if (Array.isArray(x)) return '[' + x.map(canonicalJson).join(',') + ']';
+  if (isObj(x)) {
+    return (
+      '{' +
+      Object.keys(x)
+        .sort()
+        .map((k) => JSON.stringify(k) + ':' + canonicalJson(x[k]))
+        .join(',') +
+      '}'
+    );
+  }
+  return JSON.stringify(x);
+}
+
+/**
+ * SHA-256 over the configuration of a treasury state: wallet, members
+ * (key, PQ key, label), threshold and syncKey. Proposals and timestamps are
+ * not part of it.
+ */
+export function configDigest(state: TreasuryState): Uint8Array {
+  const members = [...state.members]
+    .map((m) => ({
+      solanaPubkey: m.solanaPubkey,
+      pqPublicKey: m.pqPublicKey ?? '',
+      label: m.label,
+    }))
+    .sort((a, b) =>
+      a.solanaPubkey < b.solanaPubkey ? -1 : a.solanaPubkey > b.solanaPubkey ? 1 : 0,
+    );
+  const body = canonicalJson({
+    domain: CONFIG_DOMAIN,
+    wallet: state.wallet,
+    members,
+    threshold: state.threshold,
+    syncKey: state.syncKey,
+  });
+  return sha256(new TextEncoder().encode(body));
+}
+
+/** A member signs the configuration of `state` with their ML-DSA key. */
+export function signConfig(
+  state: TreasuryState,
+  memberPubkey: string,
+  pqSecretKey: Uint8Array,
+): ConfigAttestation {
+  return { memberPubkey, pqSignature: toHex(mlDsaSign(pqSecretKey, configDigest(state))) };
+}
+
+/**
+ * Number of distinct members of `trusted` whose ML-DSA config attestation in
+ * `candidate` verifies over `configDigest(candidate)`.
+ */
+export function countConfigApprovals(candidate: TreasuryState, trusted: TreasuryState): number {
+  const digest = configDigest(candidate);
+  const keys = new Map(
+    trusted.members
+      .filter((m) => m.pqPublicKey)
+      .map((m) => [m.solanaPubkey, m.pqPublicKey as string]),
+  );
+  const ok = new Set<string>();
+  for (const a of candidate.configAttestations ?? []) {
+    const pk = keys.get(a.memberPubkey);
+    if (!pk || ok.has(a.memberPubkey)) continue;
+    try {
+      if (mlDsaVerify(fromHex(pk), digest, fromHex(a.pqSignature))) ok.add(a.memberPubkey);
+    } catch {
+      // malformed hex: not counted
+    }
+  }
+  return ok.size;
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+/**
+ * Verify a remote blob against the locally trusted state and return the
+ * decrypted state. Throws if any rule fails; see the module comment.
+ */
+export async function verifyRemoteState(
+  blob: EncryptedStateBlob,
+  syncKey: Uint8Array,
+  trusted: TreasuryState,
+): Promise<TreasuryState> {
+  if (!isObj(blob) || blob.v !== STATE_BLOB_VERSION) throw new Error('unsupported blob');
+  if (!isStr(blob.pqPublicKey) || !isStr(blob.pqSignature) || !isNum(blob.updatedAt)) {
+    throw new Error('malformed blob');
+  }
+  const claimed = blob.pqPublicKey.toLowerCase();
+  const signer = trusted.members.find((m) => m.pqPublicKey?.toLowerCase() === claimed);
+  if (!signer?.pqPublicKey) throw new Error('blob signer is not a trusted member');
+
+  const decoded = await openEncryptedBlob(blob, syncKey, fromHex(signer.pqPublicKey));
+  assertTreasuryStateShape(decoded);
+  if (decoded.updatedAt !== blob.updatedAt) throw new Error('blob timestamp mismatch');
+
+  if (!sameBytes(configDigest(decoded), configDigest(trusted))) {
+    const approvals = countConfigApprovals(decoded, trusted);
+    if (approvals < trusted.threshold) {
+      throw new Error(
+        `configuration change carries ${approvals} of ${trusted.threshold} required member signatures`,
+      );
+    }
+  }
+  return decoded;
 }
