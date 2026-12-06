@@ -80,7 +80,11 @@ describe('TreasurySetupScreen', () => {
       expect(mockCreateTreasury).toHaveBeenCalledTimes(1);
     });
 
-    expect(mockCreateMultisig).toHaveBeenCalledWith({ members: ['founder123'], threshold: 1 });
+    expect(mockCreateMultisig).toHaveBeenCalledWith({
+      members: ['founder123'],
+      threshold: 1,
+      timeLockSeconds: 86400,
+    });
     // the treasury address is the Squads vault PDA
     expect(mockCreateTreasury.mock.calls[0]![0].solanaAddress).toBe('vault123');
     expect(mockOnComplete).toHaveBeenCalledTimes(1);
@@ -108,8 +112,35 @@ describe('TreasurySetupScreen', () => {
     expect(mockCreateMultisig).toHaveBeenCalledWith({
       members: ['founder123', 'pubkey1', 'pubkey2'],
       threshold: 1,
+      timeLockSeconds: 86400,
     });
     expect(mockCreateTreasury.mock.calls[0]![3]).toHaveLength(2);
+  });
+
+  it('creates without a time lock when None is chosen and warns about it', async () => {
+    render(
+      <TreasurySetupScreen identity={identity} onComplete={mockOnComplete} onReset={mockOnReset} />,
+    );
+
+    expect(screen.queryByText(/without a time lock/i)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/time lock before execution/i), {
+      target: { value: '0' },
+    });
+    expect(screen.getByText(/without a time lock/i)).toBeInTheDocument();
+
+    const form = screen.getByRole('button', { name: /create treasury wallet/i }).closest('form');
+    if (form) {
+      fireEvent.submit(form);
+    }
+
+    await waitFor(() => {
+      expect(mockCreateTreasury).toHaveBeenCalledTimes(1);
+    });
+    expect(mockCreateMultisig).toHaveBeenCalledWith({
+      members: ['founder123'],
+      threshold: 1,
+      timeLockSeconds: 0,
+    });
   });
 
   it('calls onReset when reset link clicked', async () => {

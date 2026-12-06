@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -11,6 +11,14 @@ import {
 } from '@keymesh/sdk';
 import type { MemberIdentity } from '../hooks/useMemberIdentity';
 import { useMultisig } from '../hooks/useMultisig';
+import { executableAt, isTimeLocked } from '../lib/time-lock';
+
+/** What the chain says about one ready proposal: its approval time and the multisig lock. */
+interface LockInfo {
+  transactionIndex: string;
+  approvedAt?: number;
+  timeLockSeconds: number;
+}
 
 const statusColor: Record<ProposalStatus, string> = {
   pending: 'text-accent-amber',
@@ -77,12 +85,58 @@ export function DashboardScreen({
   const [amount, setAmount] = useState('');
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState('');
+  const [lockInfo, setLockInfo] = useState<LockInfo | null>(null);
+  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
 
   const proposals = Object.values(treasuryState.proposals).sort(
     (a, b) => b.proposal.proposedAt - a.proposal.proposedAt,
   );
 
   const selected = selectedId ? treasuryState.proposals[selectedId] : null;
+  const readyIndex = selected?.status === 'ready' ? selected.proposal.transactionIndex : null;
+
+  // Load the approval time and the lock only for a selected ready proposal.
+  // A failed load leaves the button enabled: execute() and the chain still enforce the lock.
+  useEffect(() => {
+    if (!multisig || readyIndex === null) return;
+    const provider = multisig;
+    const index = readyIndex;
+    let cancelled = false;
+    async function loadLock() {
+      try {
+        const [info, config] = await Promise.all([
+          provider.proposalInfo(BigInt(index)),
+          provider.readConfig(),
+        ]);
+        if (cancelled) return;
+        setLockInfo({
+          transactionIndex: index,
+          approvedAt: info.approvedAt,
+          timeLockSeconds: config.timeLockSeconds,
+        });
+        setNow(Math.floor(Date.now() / 1000));
+      } catch {
+        if (!cancelled) setLockInfo(null);
+      }
+    }
+    void loadLock();
+    return () => {
+      cancelled = true;
+    };
+  }, [multisig, readyIndex]);
+
+  // Re-render once a minute so a lock that ends while the dashboard is open unlocks by itself.
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Ignore a result that belongs to another selection.
+  const lock = lockInfo && lockInfo.transactionIndex === readyIndex ? lockInfo : null;
+  const lockedUntil =
+    lock?.approvedAt !== undefined && isTimeLocked(lock.approvedAt, lock.timeLockSeconds, now)
+      ? executableAt(lock.approvedAt, lock.timeLockSeconds)
+      : null;
 
   const myPubkey = wallet.publicKey?.toBase58() ?? identity.solanaPubkey;
   const hasApproved = (ps: (typeof proposals)[number]) =>
@@ -387,11 +441,16 @@ export function DashboardScreen({
                   {selected.status === 'ready' && (
                     <button
                       onClick={() => handleSubmit(selected.proposal.proposalId)}
-                      disabled={isBusy}
+                      disabled={isBusy || lockedUntil !== null}
                       className="rounded-md border border-accent-cyan/40 bg-ink-900 px-4 py-2 font-mono text-[10px] uppercase tracking-widest text-accent-cyan transition hover:bg-accent-cyan/10 disabled:opacity-50"
                     >
                       Execute via Squads
                     </button>
+                  )}
+                  {lockedUntil !== null && (
+                    <span className="self-center font-mono text-[10px] tracking-widest text-accent-amber">
+                      Executable from {new Date(lockedUntil * 1000).toLocaleString()}
+                    </span>
                   )}
                   {hasApproved(selected) && selected.status === 'pending' && (
                     <span className="self-center font-mono text-[10px] uppercase tracking-widest text-accent-lime">
