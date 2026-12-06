@@ -151,7 +151,6 @@ export function RecoveryImportScreen({ onRestore, onCancel }: RecoveryImportScre
   }
 
   const threshold = shares[0]?.envelope.threshold ?? 0;
-  const totalShares = shares[0]?.envelope.totalShares ?? 0;
   const canRestore = shares.length >= threshold && threshold >= 2;
 
   return (

@@ -30,7 +30,7 @@ function gfMul(a: number, b: number): number {
     if (b & 1) result ^= a;
     const highBit = a & 0x80;
     a <<= 1;
-    if (highBit) a ^= 0x1b;
+    if (highBit) a ^= IRREDUCIBLE_POLY & 0xff;
     b >>= 1;
   }
   return result & 0xff;

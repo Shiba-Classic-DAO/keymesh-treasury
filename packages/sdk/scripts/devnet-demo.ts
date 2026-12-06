@@ -1,4 +1,3 @@
-/* eslint-disable no-console */
 /**
  * End-to-end run of the Squads v4 treasury flow on Solana DEVNET:
  *   create 2-of-3 multisig → fund vault → propose transfer → approve ×2 → execute

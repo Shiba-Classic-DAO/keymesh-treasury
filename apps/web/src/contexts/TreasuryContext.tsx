@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback } from 'react';
+import React, { createContext, useContext, useState } from 'react';
 import type { TreasuryState, TreasuryWalletDescriptor } from '@keymesh/sdk';
 
 interface TreasuryContextValue {

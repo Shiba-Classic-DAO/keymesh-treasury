@@ -12,7 +12,7 @@ export function OnboardingScreen({
   onComplete: () => void;
   onRestore: () => void;
 }) {
-  const { storage, isReady, init, unlock, hasVault } = useSecureStorage();
+  const { storage, init, unlock, hasVault } = useSecureStorage();
   const { identity, createIdentity } = useMemberIdentity(storage);
   const wallet = useWallet();
   const [passphrase, setPassphrase] = useState('');
