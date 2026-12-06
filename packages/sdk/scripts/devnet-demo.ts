@@ -113,6 +113,8 @@ async function main(): Promise<void> {
   const created = await adapterFor(alice.sol).createMultisig({
     members: people.map((p) => p.sol.publicKey.toBase58()),
     threshold: 2,
+    // The demo executes right after approval. Real treasuries keep the default delay.
+    timeLockSeconds: 0,
   });
   console.log('create     ', created.signature);
   console.log('multisig   ', created.multisigAddress);

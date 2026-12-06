@@ -18,6 +18,8 @@ import {
 } from '@solana/web3.js';
 import bs58 from 'bs58';
 import {
+  DEFAULT_TIME_LOCK_SECONDS,
+  MAX_TIME_LOCK_SECONDS,
   SquadsMultisigAdapter,
   SQUADS_V4_PROGRAM_ID,
   instructionHashForTransactionMessage,
@@ -82,12 +84,13 @@ function putMultisig(
   members: { key: PublicKey; permissions: multisig.types.Permissions }[],
   threshold: number,
   transactionIndex = 0,
+  timeLock = 0,
 ): void {
   const [data] = multisig.accounts.Multisig.fromArgs({
     createKey: Keypair.generate().publicKey,
     configAuthority: PublicKey.default,
     threshold,
-    timeLock: 0,
+    timeLock,
     transactionIndex,
     staleTransactionIndex: 0,
     rentCollector: null,
@@ -103,12 +106,13 @@ function putProposal(
   index: bigint,
   kind: 'Active' | 'Approved',
   approved: PublicKey[],
+  timestamp = 0,
 ): void {
   const [pda] = multisig.getProposalPda({ multisigPda, transactionIndex: index });
   const [data] = multisig.accounts.Proposal.fromArgs({
     multisig: multisigPda,
     transactionIndex: Number(index),
-    status: { __kind: kind, timestamp: 0 },
+    status: { __kind: kind, timestamp },
     bump: 255,
     approved,
     rejected: [],
@@ -163,6 +167,20 @@ function signedBy(tx: VersionedTransaction, key: PublicKey): boolean {
   const n = tx.message.header.numRequiredSignatures;
   const idx = tx.message.staticAccountKeys.slice(0, n).findIndex((k) => k.equals(key));
   return idx >= 0 && tx.signatures[idx]!.some((b) => b !== 0);
+}
+
+/** Time lock field of the multisigCreateV2 instruction in a sent transaction. */
+function sentTimeLock(tx: VersionedTransaction): number {
+  const keys = tx.message.staticAccountKeys;
+  const ix = tx.message.compiledInstructions.find((i) =>
+    keys[i.programIdIndex]!.equals(PROGRAM_ID),
+  );
+  if (!ix) throw new Error('no Squads instruction in the transaction');
+  const [decoded] = multisig.generated.multisigCreateV2Struct.deserialize(Buffer.from(ix.data));
+  expect(decoded.instructionDiscriminator).toEqual(
+    multisig.generated.multisigCreateV2InstructionDiscriminator,
+  );
+  return decoded.args.timeLock;
 }
 
 function squadsIxCount(tx: VersionedTransaction): number {
@@ -224,6 +242,50 @@ describe('SquadsMultisigAdapter.createMultisig', () => {
     expect(chain.sent).toHaveLength(0);
   });
 
+  it('sends the default one-day time lock when no time lock is given', async () => {
+    const adapter = new SquadsMultisigAdapter({
+      connection: chain.connection,
+      chainId: 'solana-devnet',
+      signer: keypairSigner(creator),
+    });
+    await adapter.createMultisig({ members: members.map((m) => m.toBase58()), threshold: 2 });
+    expect(sentTimeLock(chain.sent[0]!)).toBe(86_400);
+    expect(DEFAULT_TIME_LOCK_SECONDS).toBe(86_400);
+  });
+
+  it.each([0, 3600])('sends an explicit time lock of %i seconds', async (timeLockSeconds) => {
+    const adapter = new SquadsMultisigAdapter({
+      connection: chain.connection,
+      chainId: 'solana-devnet',
+      signer: keypairSigner(creator),
+    });
+    await adapter.createMultisig({
+      members: members.map((m) => m.toBase58()),
+      threshold: 2,
+      timeLockSeconds,
+    });
+    expect(sentTimeLock(chain.sent[0]!)).toBe(timeLockSeconds);
+  });
+
+  it.each([-1, 1.5, MAX_TIME_LOCK_SECONDS + 1])(
+    'rejects the time lock %s and sends nothing',
+    async (timeLockSeconds) => {
+      const adapter = new SquadsMultisigAdapter({
+        connection: chain.connection,
+        chainId: 'solana-devnet',
+        signer: keypairSigner(creator),
+      });
+      await expect(
+        adapter.createMultisig({
+          members: members.map((m) => m.toBase58()),
+          threshold: 2,
+          timeLockSeconds,
+        }),
+      ).rejects.toThrow('timeLockSeconds must be an integer between 0 and 7776000');
+      expect(chain.sent).toHaveLength(0);
+    },
+  );
+
   it('keeps the treasury address stable: the vault PDA depends only on multisig and index', () => {
     const msPda = Keypair.generate().publicKey;
     const a = new SquadsMultisigAdapter({
@@ -280,6 +342,20 @@ describe('SquadsMultisigAdapter propose / approve / execute', () => {
     expect(cfg.members).toEqual([alice, bob, carol].map((k) => k.publicKey.toBase58()));
     expect(cfg.voters).toHaveLength(3);
     expect(cfg.transactionIndex).toBe(4n);
+    expect(cfg.timeLockSeconds).toBe(0);
+  });
+
+  it('returns the on-chain time lock', async () => {
+    putMultisig(
+      chain,
+      msPda,
+      [alice, bob, carol].map((k) => ({ key: k.publicKey, permissions: Permissions.all() })),
+      2,
+      4,
+      3600,
+    );
+    const cfg = await adapterFor(alice).readConfig();
+    expect(cfg.timeLockSeconds).toBe(3600);
   });
 
   it('proposes a SOL transfer at the next on-chain transaction index in one transaction', async () => {
@@ -354,6 +430,15 @@ describe('SquadsMultisigAdapter propose / approve / execute', () => {
     expect(info.threshold).toBe(2);
   });
 
+  it('returns approvedAt for an approved proposal and leaves it undefined for an active one', async () => {
+    const approvedAt = Math.floor(Date.now() / 1000) - 60;
+    putProposal(chain, msPda, 5n, 'Approved', [alice.publicKey, bob.publicKey], approvedAt);
+    expect((await adapterFor(alice).proposalInfo(5n)).approvedAt).toBe(approvedAt);
+
+    putProposal(chain, msPda, 6n, 'Active', [alice.publicKey], 0);
+    expect((await adapterFor(alice).proposalInfo(6n)).approvedAt).toBeUndefined();
+  });
+
   it('refuses to execute a proposal that is not approved on chain', async () => {
     putProposal(chain, msPda, 5n, 'Active', [alice.publicKey]);
     await expect(adapterFor(alice).execute(5n)).rejects.toThrow(/active, not approved/);
@@ -388,5 +473,59 @@ describe('SquadsMultisigAdapter propose / approve / execute', () => {
     const keys = tx.message.staticAccountKeys;
     expect(keys.some((k) => k.equals(vaultPda))).toBe(true);
     expect(keys.some((k) => k.equals(recipient))).toBe(true);
+  });
+
+  describe('time lock', () => {
+    const nowSec = () => Math.floor(Date.now() / 1000);
+
+    /** A vault transaction for a 7-lamport transfer, stored as the program would. */
+    const putTransfer = () => {
+      const message = new TransactionMessage({
+        payerKey: vaultPda,
+        recentBlockhash: Keypair.generate().publicKey.toBase58(),
+        instructions: [
+          SystemProgram.transfer({ fromPubkey: vaultPda, toPubkey: recipient, lamports: 7n }),
+        ],
+      });
+      putVaultTransaction(chain, msPda, 5n, alice.publicKey, decodedMessage(message, vaultPda));
+    };
+
+    it('refuses to execute before the time lock has passed and sends nothing', async () => {
+      putProposal(chain, msPda, 5n, 'Approved', [alice.publicKey, bob.publicKey], nowSec() - 10);
+      putMultisig(
+        chain,
+        msPda,
+        [alice, bob, carol].map((k) => ({ key: k.publicKey, permissions: Permissions.all() })),
+        2,
+        4,
+        3600,
+      );
+      await expect(adapterFor(carol).execute(5n)).rejects.toThrow(
+        /proposal 5 is time-locked until /,
+      );
+      expect(chain.sent).toHaveLength(0);
+    });
+
+    it('executes once the time lock has passed', async () => {
+      putTransfer();
+      putProposal(chain, msPda, 5n, 'Approved', [alice.publicKey, bob.publicKey], nowSec() - 7200);
+      putMultisig(
+        chain,
+        msPda,
+        [alice, bob, carol].map((k) => ({ key: k.publicKey, permissions: Permissions.all() })),
+        2,
+        4,
+        3600,
+      );
+      await adapterFor(carol).execute(5n);
+      expect(chain.sent).toHaveLength(1);
+    });
+
+    it('executes with a zero time lock right after approval', async () => {
+      putTransfer();
+      putProposal(chain, msPda, 5n, 'Approved', [alice.publicKey, bob.publicKey], nowSec());
+      await adapterFor(carol).execute(5n);
+      expect(chain.sent).toHaveLength(1);
+    });
   });
 });
