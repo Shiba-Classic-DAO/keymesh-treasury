@@ -168,3 +168,17 @@ describe('approveWithAttestation', () => {
     expect(verifyApprovalAttestation(pq.publicKey, subject, fromHex(rec.pqSignature!))).toBe(true);
   });
 });
+
+describe('approveWithAttestation with an expected hash', () => {
+  it('refuses to approve when the on-chain transaction differs from the one shown', async () => {
+    const provider = {
+      instructionHash: vi.fn().mockResolvedValue(subject.instructionHash),
+      approve: vi.fn().mockResolvedValue('approve-sig'),
+      multisigAddress: () => subject.multisigAddress,
+    } as unknown as MultisigProvider;
+    await expect(
+      approveWithAttestation(provider, 7n, { solanaPubkey: 'x' }, '00'.repeat(32)),
+    ).rejects.toThrow(/does not match/);
+    expect(provider.approve).not.toHaveBeenCalled();
+  });
+});

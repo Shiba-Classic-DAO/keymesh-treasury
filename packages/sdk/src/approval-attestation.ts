@@ -134,8 +134,16 @@ export async function approveWithAttestation(
   provider: MultisigProvider,
   transactionIndex: bigint,
   member: { solanaPubkey: string; pqPublicKey?: string; pqSecretKey?: string },
+  /** Hex hash the member was shown; approval is refused if the chain differs. */
+  expectedInstructionHash?: string,
 ): Promise<ApprovalRecord> {
   const instructionHash = await provider.instructionHash(transactionIndex);
+  if (
+    expectedInstructionHash !== undefined &&
+    toHex(instructionHash) !== expectedInstructionHash.toLowerCase()
+  ) {
+    throw new Error('on-chain transaction does not match the proposal shown; not approving');
+  }
   const signature = await provider.approve(transactionIndex);
   const record: ApprovalRecord = {
     memberPubkey: member.solanaPubkey,

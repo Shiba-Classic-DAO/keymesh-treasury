@@ -148,6 +148,8 @@ export interface ProposedTransfer {
 
 export interface MultisigProvider {
   chainId(): ChainId;
+  /** Public key (base58) of the member who signs through this provider. */
+  signerAddress(): string;
   /** Create a new multisig; the signer pays and becomes the creator. */
   createMultisig(config: MultisigConfig): Promise<CreatedMultisig>;
   /** Multisig account address. Throws if no multisig is attached. */

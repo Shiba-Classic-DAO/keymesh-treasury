@@ -32,6 +32,8 @@ import {
   type Commitment,
 } from '@solana/web3.js';
 import { sha256 } from '@noble/hashes/sha2';
+import bs58 from 'bs58';
+import type { TreasuryWalletDescriptor } from './treasury';
 import type {
   ChainId,
   CreatedMultisig,
@@ -211,6 +213,10 @@ export class SquadsMultisigAdapter implements MultisigProvider {
 
   chainId(): ChainId {
     return this._chainId;
+  }
+
+  signerAddress(): string {
+    return this.signer.address();
   }
 
   multisigAddress(): string {
@@ -479,4 +485,33 @@ export class SquadsMultisigAdapter implements MultisigProvider {
     });
     return this.sendAndConfirm(tx, blockhash, lastValidBlockHeight);
   }
+}
+
+/** Factory used by the UI: it only ever sees the MultisigProvider interface. */
+export function createSquadsProvider(opts: SquadsAdapterOptions): MultisigProvider {
+  return new SquadsMultisigAdapter(opts);
+}
+
+/**
+ * Build the treasury wallet descriptor for a freshly created multisig. Also
+ * generates the keypair of the encrypted state-sync account (devnet proof of
+ * concept; see state-sync.ts).
+ */
+export function describeTreasuryWallet(
+  created: CreatedMultisig,
+  network: TreasuryWalletDescriptor['network'],
+  vaultIndex = 0,
+): TreasuryWalletDescriptor {
+  const sync = Keypair.generate();
+  return {
+    multisigAddress: created.multisigAddress,
+    createKey: created.createKey,
+    vaultIndex,
+    solanaAddress: created.vaultAddress,
+    programId: created.programId,
+    network,
+    createdAt: Date.now(),
+    syncAccountPubkey: sync.publicKey.toBase58(),
+    syncAccountSecretKey: bs58.encode(sync.secretKey),
+  };
 }
