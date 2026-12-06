@@ -35,6 +35,10 @@ export function TreasurySetupScreen({
     try {
       if (!multisig)
         throw new Error('Connect a wallet first: it pays for and signs the multisig creation');
+      if (multisig.signerAddress() !== identity.solanaPubkey) {
+        // The founder's on-chain member key must be the wallet that will vote.
+        throw new Error('The connected wallet is not the wallet of this identity');
+      }
 
       const founder: Member = {
         solanaPubkey: identity.solanaPubkey,

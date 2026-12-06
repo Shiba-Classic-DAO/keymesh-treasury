@@ -11,6 +11,7 @@ vi.mock('motion/react', () => ({
 }));
 
 const mockCreateTreasury = vi.fn().mockResolvedValue(undefined);
+const mockSignerAddress = vi.fn(() => 'founder123');
 const mockCreateMultisig = vi.fn().mockResolvedValue({
   multisigAddress: 'multisig123',
   createKey: 'createKey123',
@@ -20,7 +21,10 @@ const mockCreateMultisig = vi.fn().mockResolvedValue({
 });
 
 vi.mock('../hooks/useMultisig', () => ({
-  useMultisig: () => ({ createMultisig: mockCreateMultisig }),
+  useMultisig: () => ({
+    createMultisig: mockCreateMultisig,
+    signerAddress: () => mockSignerAddress(),
+  }),
 }));
 const mockOnComplete = vi.fn().mockResolvedValue(undefined);
 const mockOnReset = vi.fn().mockResolvedValue(undefined);
@@ -147,5 +151,31 @@ describe('TreasurySetupScreen threshold check', () => {
     });
     expect(mockCreateMultisig).not.toHaveBeenCalled();
     expect(mockCreateTreasury).not.toHaveBeenCalled();
+  });
+});
+
+describe('TreasurySetupScreen wallet check', () => {
+  it('refuses when the connected wallet is not the identity wallet', async () => {
+    vi.clearAllMocks();
+    mockSignerAddress.mockReturnValueOnce('someoneElse');
+    render(
+      <TreasurySetupScreen
+        identity={{
+          solanaPubkey: 'founder123',
+          label: 'Me',
+          pqPublicKey: 'aa',
+          pqSecretKey: 'bb',
+          joinedAt: 1,
+        }}
+        onComplete={mockOnComplete}
+        onReset={mockOnReset}
+      />,
+    );
+    const form = screen.getByRole('button', { name: /create treasury wallet/i }).closest('form');
+    if (form) fireEvent.submit(form);
+    await waitFor(() => {
+      expect(screen.getByText(/not the wallet of this identity/i)).toBeInTheDocument();
+    });
+    expect(mockCreateMultisig).not.toHaveBeenCalled();
   });
 });
