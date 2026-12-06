@@ -67,6 +67,7 @@ async function main(): Promise<void> {
     sol: Keypair.generate(),
     pq: generateMlDsaKeypair(),
   }));
+  const demoTimeLock = Number(process.env.DEMO_TIME_LOCK_SECONDS ?? 0);
   const [alice, bob, carol] = people as [
     (typeof people)[0],
     (typeof people)[0],
@@ -113,8 +114,9 @@ async function main(): Promise<void> {
   const created = await adapterFor(alice.sol).createMultisig({
     members: people.map((p) => p.sol.publicKey.toBase58()),
     threshold: 2,
-    // The demo executes right after approval. Real treasuries keep the default delay.
-    timeLockSeconds: 0,
+    // 0 executes right after approval. Real treasuries keep the default delay;
+    // DEMO_TIME_LOCK_SECONDS shows the lock on devnet.
+    timeLockSeconds: demoTimeLock,
   });
   console.log('create     ', created.signature);
   console.log('multisig   ', created.multisigAddress);
@@ -156,9 +158,20 @@ async function main(): Promise<void> {
   const info = await a.proposalInfo(proposed.transactionIndex);
   console.log(`on-chain proposal: ${info.status}, ${info.approvals.length} approvals`);
 
-  const exec = await adapterFor(carol.sol, created.multisigAddress).execute(
-    proposed.transactionIndex,
-  );
+  const executor = adapterFor(carol.sol, created.multisigAddress);
+  if (demoTimeLock > 0 && info.approvedAt !== undefined) {
+    try {
+      await executor.execute(proposed.transactionIndex);
+      throw new Error('execute succeeded inside the time lock');
+    } catch (err) {
+      if (!String(err).includes('time-locked')) throw err;
+      console.log('early exec ', String(err));
+    }
+    const waitMs = (info.approvedAt + demoTimeLock) * 1000 - Date.now() + 5_000;
+    console.log(`waiting ${Math.ceil(waitMs / 1000)} s for the time lock`);
+    await new Promise((r) => setTimeout(r, Math.max(0, waitMs)));
+  }
+  const exec = await executor.execute(proposed.transactionIndex);
   console.log('execute    ', exec);
   console.log('recipient balance (lamports):', await conn.getBalance(recipient, 'confirmed'));
 
