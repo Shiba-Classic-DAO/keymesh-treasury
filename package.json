@@ -19,7 +19,6 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "prepare": "husky",
-    "secrets:pull": "node scripts/vault-env.mjs",
     "secrets:scan": "secretlint \"**/*\""
   },
   "devDependencies": {

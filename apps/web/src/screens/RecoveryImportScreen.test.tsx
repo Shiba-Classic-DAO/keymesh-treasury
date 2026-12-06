@@ -4,8 +4,12 @@ import { RecoveryImportScreen } from './RecoveryImportScreen';
 
 vi.mock('motion/react', () => ({
   motion: {
-    div: ({ children, ...props }: { children: React.ReactNode }) => <div {...props}>{children}</div>,
-    form: ({ children, ...props }: { children: React.ReactNode }) => <form {...props}>{children}</form>,
+    div: ({ children, ...props }: { children: React.ReactNode }) => (
+      <div {...props}>{children}</div>
+    ),
+    form: ({ children, ...props }: { children: React.ReactNode }) => (
+      <form {...props}>{children}</form>
+    ),
   },
   AnimatePresence: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));

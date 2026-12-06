@@ -42,6 +42,11 @@ See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the design in full.
 > [Rotating Shares, Stable Address](https://github.com/Shiba-Classic-DAO/research/tree/main/rotating-shares).
 > This is a proof of concept: not audited, not for real funds.
 
+## Contributing
+
+Issues and pull requests are welcome; start with [`CONTRIBUTING.md`](CONTRIBUTING.md).
+Report security problems privately as described in [`SECURITY.md`](SECURITY.md).
+
 ## Licence
 
 [Apache License 2.0](LICENSE).

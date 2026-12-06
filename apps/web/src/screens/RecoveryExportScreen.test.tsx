@@ -4,18 +4,26 @@ import { RecoveryExportScreen } from './RecoveryExportScreen';
 
 vi.mock('motion/react', () => ({
   motion: {
-    div: ({ children, ...props }: { children: React.ReactNode; [key: string]: unknown }) => <div {...props}>{children}</div>,
-    section: ({ children, ...props }: { children: React.ReactNode; [key: string]: unknown }) => <section {...props}>{children}</section>,
-    form: ({ children, ...props }: { children: React.ReactNode; [key: string]: unknown }) => <form {...props}>{children}</form>,
+    div: ({ children, ...props }: { children: React.ReactNode; [key: string]: unknown }) => (
+      <div {...props}>{children}</div>
+    ),
+    section: ({ children, ...props }: { children: React.ReactNode; [key: string]: unknown }) => (
+      <section {...props}>{children}</section>
+    ),
+    form: ({ children, ...props }: { children: React.ReactNode; [key: string]: unknown }) => (
+      <form {...props}>{children}</form>
+    ),
   },
   AnimatePresence: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
-const mockGenerateRecoveryShares = vi.fn().mockReturnValue([
-  new Uint8Array([1, 2, 3, 4, 5]),
-  new Uint8Array([2, 3, 4, 5, 6]),
-  new Uint8Array([3, 4, 5, 6, 7]),
-]);
+const mockGenerateRecoveryShares = vi
+  .fn()
+  .mockReturnValue([
+    new Uint8Array([1, 2, 3, 4, 5]),
+    new Uint8Array([2, 3, 4, 5, 6]),
+    new Uint8Array([3, 4, 5, 6, 7]),
+  ]);
 
 const mockEncryptRecoveryShare = vi.fn().mockResolvedValue({
   schemeVersion: 1,
@@ -82,9 +90,7 @@ describe('RecoveryExportScreen', () => {
 
   it('shows generate button', () => {
     render(<RecoveryExportScreen identity={mockIdentity} onDone={mockOnDone} />);
-    expect(
-      screen.getByRole('button', { name: /generate.*encrypted shares/i }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /generate.*encrypted shares/i })).toBeInTheDocument();
   });
 
   it('allows adding contacts', () => {

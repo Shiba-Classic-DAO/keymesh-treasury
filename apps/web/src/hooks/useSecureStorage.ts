@@ -1,11 +1,5 @@
 import { useState, useCallback, useEffect } from 'react';
-import {
-  SecureStorage,
-  deriveRootKeyFromPassphrase,
-  newSalt,
-  toHex,
-  fromHex,
-} from '@keymesh/sdk';
+import { SecureStorage, deriveRootKeyFromPassphrase, newSalt, toHex, fromHex } from '@keymesh/sdk';
 
 const SALT_KEY = 'keymesh-salt';
 
@@ -49,8 +43,7 @@ export function useSecureStorage() {
 
   const unlock = useCallback(async (passphrase: string) => {
     if (cachedStorage) return cachedStorage;
-    const saltHex =
-      typeof localStorage !== 'undefined' ? localStorage.getItem(SALT_KEY) : null;
+    const saltHex = typeof localStorage !== 'undefined' ? localStorage.getItem(SALT_KEY) : null;
     if (!saltHex) throw new Error('No vault found — set passphrase first');
     const salt = fromHex(saltHex);
     const rootKey = await deriveRootKeyFromPassphrase(passphrase, salt);

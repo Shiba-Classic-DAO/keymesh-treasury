@@ -18,7 +18,9 @@ type ImportMethod = 'file' | 'qr' | 'text';
 
 export function RecoveryImportScreen({ onRestore, onCancel }: RecoveryImportScreenProps) {
   const [method, setMethod] = useState<ImportMethod>('file');
-  const [shares, setShares] = useState<{ envelope: RecoveryShareEnvelope; decrypted: Uint8Array }[]>([]);
+  const [shares, setShares] = useState<
+    { envelope: RecoveryShareEnvelope; decrypted: Uint8Array }[]
+  >([]);
   const [qrText, setQrText] = useState('');
   const [textInput, setTextInput] = useState('');
   const [error, setError] = useState('');

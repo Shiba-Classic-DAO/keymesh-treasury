@@ -37,7 +37,10 @@ export function RecoveryExportScreen({ identity, onDone }: RecoveryExportScreenP
   }
 
   function addContact() {
-    setContacts((prev) => [...prev, { label: `Recovery Contact ${prev.length + 1}`, kemPubkey: '' }]);
+    setContacts((prev) => [
+      ...prev,
+      { label: `Recovery Contact ${prev.length + 1}`, kemPubkey: '' },
+    ]);
   }
 
   function removeContact(index: number) {
@@ -127,7 +130,9 @@ export function RecoveryExportScreen({ identity, onDone }: RecoveryExportScreenP
                   min={2}
                   max={10}
                   value={totalShares}
-                  onChange={(e) => setTotalShares(Math.max(2, Math.min(10, Number(e.target.value))))}
+                  onChange={(e) =>
+                    setTotalShares(Math.max(2, Math.min(10, Number(e.target.value))))
+                  }
                   className="mt-2 w-full rounded-md border border-ink-700 bg-ink-950 px-3 py-2 font-mono text-sm text-ink-100 outline-none focus:border-accent-violet"
                 />
               </div>
@@ -140,7 +145,9 @@ export function RecoveryExportScreen({ identity, onDone }: RecoveryExportScreenP
                   min={2}
                   max={totalShares}
                   value={threshold}
-                  onChange={(e) => setThreshold(Math.max(2, Math.min(totalShares, Number(e.target.value))))}
+                  onChange={(e) =>
+                    setThreshold(Math.max(2, Math.min(totalShares, Number(e.target.value))))
+                  }
                   className="mt-2 w-full rounded-md border border-ink-700 bg-ink-950 px-3 py-2 font-mono text-sm text-ink-100 outline-none focus:border-accent-violet"
                 />
               </div>
@@ -186,8 +193,8 @@ export function RecoveryExportScreen({ identity, onDone }: RecoveryExportScreenP
                 ))}
               </div>
               <p className="mt-3 font-mono text-[10px] text-ink-500">
-                If no ML-KEM pubkey is provided, a fresh keypair is generated for that contact.
-                In production you would paste the contact&apos;s pubkey here.
+                If no ML-KEM pubkey is provided, a fresh keypair is generated for that contact. In
+                production you would paste the contact&apos;s pubkey here.
               </p>
             </div>
 
@@ -196,7 +203,9 @@ export function RecoveryExportScreen({ identity, onDone }: RecoveryExportScreenP
               disabled={isBusy || contacts.length < threshold}
               className="w-full rounded-md border border-accent-violet/40 bg-ink-900 px-4 py-2 font-mono text-[10px] uppercase tracking-widest text-accent-violet transition hover:bg-accent-violet/10 disabled:opacity-50"
             >
-              {isBusy ? 'Generating…' : `Generate ${totalShares} Encrypted Shares (${threshold} of ${totalShares})`}
+              {isBusy
+                ? 'Generating…'
+                : `Generate ${totalShares} Encrypted Shares (${threshold} of ${totalShares})`}
             </button>
             {contacts.length < threshold && (
               <p className="font-mono text-[10px] text-accent-amber">
@@ -217,8 +226,8 @@ export function RecoveryExportScreen({ identity, onDone }: RecoveryExportScreenP
             >
               <div className="rounded-xl border border-accent-lime/20 bg-accent-lime/5 p-4">
                 <p className="font-mono text-[11px] text-accent-lime">
-                  {generated.length} recovery shares generated. Any {threshold} of {totalShares} shares can
-                  reconstruct your identity.
+                  {generated.length} recovery shares generated. Any {threshold} of {totalShares}{' '}
+                  shares can reconstruct your identity.
                 </p>
               </div>
 
@@ -285,7 +294,9 @@ export function RecoveryExportScreen({ identity, onDone }: RecoveryExportScreenP
                           className="h-32 w-full rounded-md border border-ink-700 bg-ink-950 px-3 py-2 font-mono text-[10px] text-ink-300"
                         />
                         <button
-                          onClick={() => navigator.clipboard.writeText(shareToQrString(selectedEnvelope))}
+                          onClick={() =>
+                            navigator.clipboard.writeText(shareToQrString(selectedEnvelope))
+                          }
                           className="rounded-md border border-ink-600 bg-ink-900 px-3 py-1.5 font-mono text-[10px] uppercase tracking-widest text-ink-300 transition hover:bg-ink-800"
                         >
                           Copy to Clipboard
@@ -296,13 +307,15 @@ export function RecoveryExportScreen({ identity, onDone }: RecoveryExportScreenP
                       <div className="space-y-2">
                         <div className="rounded-md border border-dashed border-ink-600 bg-ink-950 p-6 text-center">
                           <p className="font-mono text-[10px] uppercase tracking-widest text-ink-500">
-                            Recovery Share {selectedEnvelope.shareIndex} of {selectedEnvelope.totalShares}
+                            Recovery Share {selectedEnvelope.shareIndex} of{' '}
+                            {selectedEnvelope.totalShares}
                           </p>
                           <p className="mt-2 font-mono text-sm text-ink-100">
                             {selectedEnvelope.checksum}
                           </p>
                           <p className="mt-1 font-mono text-[10px] text-ink-500">
-                            Threshold: {selectedEnvelope.threshold} of {selectedEnvelope.totalShares}
+                            Threshold: {selectedEnvelope.threshold} of{' '}
+                            {selectedEnvelope.totalShares}
                           </p>
                           <p className="mt-1 font-mono text-[9px] text-ink-600">
                             Created {new Date(selectedEnvelope.createdAt).toLocaleString()}
