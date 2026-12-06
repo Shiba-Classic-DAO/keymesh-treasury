@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
-import { SecureStorage } from '@keymesh/sdk';
+import { SecureStorage, type MultisigProvider } from '@keymesh/sdk';
 import { useTreasury } from './useTreasury';
 
 vi.mock('@solana/web3.js', () => ({
@@ -52,17 +52,19 @@ describe('useTreasury', () => {
   let mockDelete: ReturnType<typeof vi.fn>;
   let mockStorage: SecureStorage;
 
+  // @solana/web3.js is mocked in this file; the secret key only has to decode.
   const mockWallet = {
-    pkpEthAddress: '0x1234',
-    pkpTokenId: 'token-1',
-    pkpPublicKey: '0xabcd',
-    wrappedKeyId: 'wrap-1',
+    multisigAddress: 'multisig123',
+    createKey: 'createKey123',
+    vaultIndex: 0,
     solanaAddress: 'solana123',
-    network: 'datil-test' as const,
+    programId: 'SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf',
+    network: 'solana-devnet' as const,
     createdAt: Date.now(),
-    syncAccountPubkey: 'AC5iW7y9smtbaJehReMYHHiAhhzjp57PDKxqDu39Srt3',
+    syncAccountPubkey: 'syncAccount123',
+    // base58 of 64 bytes of 0x07, not a real key
     syncAccountSecretKey:
-      'avfPBZQVJoW7ZydimkUyAP587DX8MpWyXTpA2yrcQcpkJnxnLLDJek87jyrpmsE3GWUVDhFedeGaJK1STsjpqYX',
+      '99eUso3aSbE9tqGSTXzo3TLfKb9RkMTURrHKQ1K7Zh3BbeqPevr5E1iCbpTjqHuTFLtfxTTD5ekfVuZFzQyEQf8',
   };
 
   const mockFounder = {
@@ -128,33 +130,6 @@ describe('useTreasury', () => {
     expect(result.current.treasuryState?.wallet.solanaAddress).toBe('solana123');
   });
 
-  it('adds member to existing treasury', async () => {
-    const treasury = {
-      wallet: mockWallet,
-      members: [mockFounder],
-      threshold: 2,
-      epoch: 0,
-      proposals: {},
-      updatedAt: Date.now(),
-      syncKey: 'aabbccdd00112233445566778899aabbccddeeff00112233445566778899aabb',
-    };
-    mockGet.mockResolvedValue(treasury);
-
-    const { result } = renderHook(() => useTreasury(mockStorage));
-    await waitFor(() => expect(result.current.isLoading).toBe(false));
-
-    await act(async () => {
-      await result.current.addMemberToTreasury({
-        solanaPubkey: 'newmember',
-        label: 'New Member',
-        joinedAt: Date.now(),
-      });
-    });
-
-    expect(mockPut).toHaveBeenCalledTimes(1);
-    expect(result.current.treasuryState?.members).toHaveLength(2);
-  });
-
   it('resets treasury and clears storage', async () => {
     const treasury = {
       wallet: mockWallet,
@@ -193,12 +168,41 @@ describe('useTreasury', () => {
     const { result } = renderHook(() => useTreasury(mockStorage));
     await waitFor(() => expect(result.current.isLoading).toBe(false));
 
+    const multisig = {
+      readConfig: vi.fn().mockResolvedValue({
+        members: ['founder123', 'm2', 'm3'],
+        voters: ['founder123', 'm2', 'm3'],
+        threshold: 2,
+        transactionIndex: 4n,
+      }),
+      proposeTransfer: vi.fn().mockResolvedValue({
+        transactionIndex: 5n,
+        instructionHash: new Uint8Array(32).fill(1),
+        signature: 'propose-sig',
+      }),
+      signerAddress: () => 'founder123',
+    } as unknown as MultisigProvider;
+
     await act(async () => {
-      await result.current.createProposal('Recipient1111111111111111111111111111111111', 1.5);
+      await result.current.createProposal(
+        multisig,
+        'Recipient1111111111111111111111111111111111',
+        1.5,
+      );
     });
 
+    expect(multisig.proposeTransfer).toHaveBeenCalledWith(
+      'Recipient1111111111111111111111111111111111',
+      1_500_000_000n,
+    );
     expect(mockPut).toHaveBeenCalledTimes(1);
-    expect(Object.keys(result.current.treasuryState?.proposals ?? {})).toHaveLength(1);
+    const proposals = Object.values(result.current.treasuryState?.proposals ?? {});
+    expect(proposals).toHaveLength(1);
+    // threshold and member count come from the chain, not the local state
+    expect(proposals[0]!.proposal.threshold).toBe(2);
+    expect(proposals[0]!.proposal.totalMembers).toBe(3);
+    expect(proposals[0]!.proposal.transactionIndex).toBe('5');
+    expect(proposals[0]!.proposal.instructionHash).toBe('01'.repeat(32));
   });
 
   it('approves a pending proposal and flips to ready at threshold', async () => {
@@ -206,7 +210,9 @@ describe('useTreasury', () => {
     const proposal = {
       proposalId,
       treasuryAddress: mockWallet.solanaAddress,
-      unsignedTxBase64: 'dGVzdA==',
+      multisigAddress: mockWallet.multisigAddress,
+      transactionIndex: '1',
+      instructionHash: '00'.repeat(32),
       description: 'Test',
       threshold: 1,
       totalMembers: 1,
@@ -220,7 +226,12 @@ describe('useTreasury', () => {
       threshold: 1,
       epoch: 0,
       proposals: {
-        [proposalId]: { proposal, approvals: [], status: 'pending' as const, lastUpdated: Date.now() },
+        [proposalId]: {
+          proposal,
+          approvals: [],
+          status: 'pending' as const,
+          lastUpdated: Date.now(),
+        },
       },
       updatedAt: Date.now(),
       syncKey: 'aabbccdd00112233445566778899aabbccddeeff00112233445566778899aabb',
@@ -248,7 +259,9 @@ describe('useTreasury', () => {
     const proposal = {
       proposalId,
       treasuryAddress: mockWallet.solanaAddress,
-      unsignedTxBase64: 'dGVzdA==',
+      multisigAddress: mockWallet.multisigAddress,
+      transactionIndex: '1',
+      instructionHash: '00'.repeat(32),
       description: 'Test',
       threshold: 1,
       totalMembers: 1,
@@ -264,7 +277,9 @@ describe('useTreasury', () => {
       proposals: {
         [proposalId]: {
           proposal,
-          approvals: [{ memberPubkey: mockFounder.solanaPubkey, signature: 'sig', signedAt: Date.now() }],
+          approvals: [
+            { memberPubkey: mockFounder.solanaPubkey, signature: 'sig', signedAt: Date.now() },
+          ],
           status: 'ready' as const,
           lastUpdated: Date.now(),
         },

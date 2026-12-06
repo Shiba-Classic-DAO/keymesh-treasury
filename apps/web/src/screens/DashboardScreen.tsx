@@ -2,21 +2,15 @@ import { useState } from 'react';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
-  hashProposal,
-  mlDsaSign,
-  fromHex,
-  toHex,
-  signSolanaTxViaLit,
+  approveWithAttestation,
+  type MultisigProvider,
   type TreasuryState,
   type ApprovalRecord,
   type ProposalStatus,
   type SyncStatus,
 } from '@keymesh/sdk';
 import type { MemberIdentity } from '../hooks/useMemberIdentity';
-
-function u8ToBase64(bytes: Uint8Array): string {
-  return btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(''));
-}
+import { useMultisig } from '../hooks/useMultisig';
 
 const statusColor: Record<ProposalStatus, string> = {
   pending: 'text-accent-amber',
@@ -55,7 +49,11 @@ interface DashboardScreenProps {
   identity: MemberIdentity;
   syncStatus: SyncStatus;
   onRefresh: () => Promise<void>;
-  createProposal: (to: string, amountSol: number) => Promise<TreasuryState>;
+  createProposal: (
+    multisig: MultisigProvider | null,
+    to: string,
+    amountSol: number,
+  ) => Promise<TreasuryState>;
   approveProposal: (proposalId: string, approval: ApprovalRecord) => Promise<TreasuryState>;
   submitProposal: (proposalId: string, signature: string) => Promise<TreasuryState>;
   onExport: () => void;
@@ -72,6 +70,7 @@ export function DashboardScreen({
   onExport,
 }: DashboardScreenProps) {
   const wallet = useWallet();
+  const multisig = useMultisig(treasuryState.wallet.multisigAddress);
   const [showForm, setShowForm] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [recipient, setRecipient] = useState('');
@@ -95,7 +94,7 @@ export function DashboardScreen({
     setError('');
     setIsBusy(true);
     try {
-      await createProposal(recipient.trim(), Number(amount));
+      await createProposal(multisig, recipient.trim(), Number(amount));
       setRecipient('');
       setAmount('');
       setShowForm(false);
@@ -112,29 +111,21 @@ export function DashboardScreen({
     try {
       const ps = treasuryState.proposals[proposalId];
       if (!ps) throw new Error('Proposal not found');
-      const hash = await hashProposal(ps.proposal);
+      if (!multisig || !wallet.publicKey) throw new Error('Wallet not connected');
 
-      let solSigBase64 = '';
-      if (wallet.signMessage && wallet.publicKey) {
-        const sig = await wallet.signMessage(hash);
-        solSigBase64 = u8ToBase64(sig);
-      } else {
-        throw new Error('Wallet not connected or does not support message signing');
-      }
-
-      let pqSigHex: string | undefined;
-      if (identity.pqSecretKey) {
-        const sig = mlDsaSign(fromHex(identity.pqSecretKey), hash);
-        pqSigHex = toHex(sig);
-      }
-
-      const approval: ApprovalRecord = {
-        memberPubkey: myPubkey,
-        signature: solSigBase64,
-        signedAt: Date.now(),
-        pqPublicKey: identity.pqPublicKey,
-        pqSignature: pqSigHex,
-      };
+      // On-chain approval (Ed25519 wallet signature via Squads) plus the
+      // ML-DSA-65 attestation over (multisig, tx index, instruction hash).
+      // Refused if the stored transaction differs from the one shown here.
+      const approval = await approveWithAttestation(
+        multisig,
+        BigInt(ps.proposal.transactionIndex),
+        {
+          solanaPubkey: myPubkey,
+          pqPublicKey: identity.pqPublicKey,
+          pqSecretKey: identity.pqSecretKey,
+        },
+        ps.proposal.instructionHash,
+      );
 
       await approveProposal(proposalId, approval);
       await onRefresh();
@@ -149,19 +140,13 @@ export function DashboardScreen({
     setError('');
     setIsBusy(true);
     try {
-      // MOCK — signSolanaTxViaLit simuliert die Lit-TEE-Signierung.
-      // In einer späteren Session wird hier die echte SDK-Integration
-      // (signTransactionWithEncryptedKey) nachgerüstet.
       const ps = treasuryState.proposals[proposalId];
       if (!ps) throw new Error('Proposal not found');
-      if (ps.status !== 'ready') throw new Error('Proposal not ready');
+      if (!multisig) throw new Error('Wallet not connected');
 
-      const { signature } = await signSolanaTxViaLit(
-        treasuryState.wallet,
-        {},
-        ps.proposal,
-        ps.approvals,
-      );
+      // The local status is only a hint; execute() checks the on-chain
+      // proposal status and the on-chain threshold before sending.
+      const signature = await multisig.execute(BigInt(ps.proposal.transactionIndex));
 
       await submitProposal(proposalId, signature);
       await onRefresh();
@@ -187,7 +172,9 @@ export function DashboardScreen({
             </p>
           </div>
           <div className="flex items-center gap-3">
-            <span className={`font-mono text-[10px] uppercase tracking-widest ${syncStatusColor[syncStatus]}`}>
+            <span
+              className={`font-mono text-[10px] uppercase tracking-widest ${syncStatusColor[syncStatus]}`}
+            >
               {syncStatusLabel[syncStatus]}
             </span>
             <button
@@ -201,19 +188,25 @@ export function DashboardScreen({
 
         <section className="mt-8 grid gap-6 md:grid-cols-3">
           <div className="rounded-xl border border-ink-700 bg-ink-900/40 p-5">
-            <p className="font-mono text-[10px] uppercase tracking-widest text-ink-500">Treasury Address</p>
+            <p className="font-mono text-[10px] uppercase tracking-widest text-ink-500">
+              Treasury Vault (Squads v4)
+            </p>
             <p className="mt-2 font-mono text-sm text-accent-cyan">
               {treasuryState.wallet.solanaAddress.slice(0, 16)}…
             </p>
           </div>
           <div className="rounded-xl border border-ink-700 bg-ink-900/40 p-5">
-            <p className="font-mono text-[10px] uppercase tracking-widest text-ink-500">Threshold</p>
+            <p className="font-mono text-[10px] uppercase tracking-widest text-ink-500">
+              Threshold
+            </p>
             <p className="mt-2 font-mono text-sm text-accent-lime">
               {treasuryState.threshold} of {treasuryState.members.length}
             </p>
           </div>
           <div className="rounded-xl border border-ink-700 bg-ink-900/40 p-5">
-            <p className="font-mono text-[10px] uppercase tracking-widest text-ink-500">Proposals</p>
+            <p className="font-mono text-[10px] uppercase tracking-widest text-ink-500">
+              Proposals
+            </p>
             <p className="mt-2 font-mono text-sm text-accent-violet">
               {Object.keys(treasuryState.proposals).length} active
             </p>
@@ -229,7 +222,9 @@ export function DashboardScreen({
                 className="flex items-center justify-between rounded-md border border-ink-800 bg-ink-950/50 px-4 py-3"
               >
                 <span className="font-mono text-sm text-ink-100">{m.label}</span>
-                <span className="font-mono text-[11px] text-ink-400">{m.solanaPubkey.slice(0, 16)}…</span>
+                <span className="font-mono text-[11px] text-ink-400">
+                  {m.solanaPubkey.slice(0, 16)}…
+                </span>
               </li>
             ))}
           </ul>
@@ -311,7 +306,9 @@ export function DashboardScreen({
               >
                 <div className="flex items-center justify-between">
                   <p className="font-mono text-sm text-ink-100">{ps.proposal.description}</p>
-                  <span className={`font-mono text-[10px] uppercase tracking-widest ${statusColor[ps.status]}`}>
+                  <span
+                    className={`font-mono text-[10px] uppercase tracking-widest ${statusColor[ps.status]}`}
+                  >
                     {statusLabel[ps.status]}
                   </span>
                 </div>
@@ -332,26 +329,36 @@ export function DashboardScreen({
                 exit={{ opacity: 0, y: 10 }}
                 className="mt-6 rounded-md border border-ink-600 bg-ink-950/60 p-5"
               >
-                <h3 className="font-serif text-lg italic text-ink-100">{selected.proposal.description}</h3>
+                <h3 className="font-serif text-lg italic text-ink-100">
+                  {selected.proposal.description}
+                </h3>
                 <div className="mt-3 space-y-2 font-mono text-[11px] text-ink-400">
                   <p>
-                    <span className="text-ink-500">Treasury:</span> {selected.proposal.treasuryAddress}
+                    <span className="text-ink-500">Treasury:</span>{' '}
+                    {selected.proposal.treasuryAddress}
                   </p>
                   <p>
-                    <span className="text-ink-500">Proposed by:</span> {selected.proposal.proposedBy}
+                    <span className="text-ink-500">Proposed by:</span>{' '}
+                    {selected.proposal.proposedBy}
                   </p>
                   <p>
-                    <span className="text-ink-500">Threshold:</span> {selected.proposal.threshold} of{' '}
-                    {selected.proposal.totalMembers}
+                    <span className="text-ink-500">Threshold:</span> {selected.proposal.threshold}{' '}
+                    of {selected.proposal.totalMembers}
                   </p>
                   <p>
-                    <span className="text-ink-500">Unsigned Tx:</span>{' '}
-                    {selected.proposal.unsignedTxBase64.slice(0, 24)}…
+                    <span className="text-ink-500">Squads tx index:</span>{' '}
+                    {selected.proposal.transactionIndex}
+                  </p>
+                  <p>
+                    <span className="text-ink-500">Instruction hash:</span>{' '}
+                    {selected.proposal.instructionHash.slice(0, 24)}…
                   </p>
                 </div>
 
                 <div className="mt-4">
-                  <p className="font-mono text-[10px] uppercase tracking-widest text-ink-500">Approvals</p>
+                  <p className="font-mono text-[10px] uppercase tracking-widest text-ink-500">
+                    Approvals
+                  </p>
                   <ul className="mt-2 space-y-1">
                     {selected.approvals.length === 0 && (
                       <li className="font-mono text-[11px] text-ink-400">None yet.</li>
@@ -383,7 +390,7 @@ export function DashboardScreen({
                       disabled={isBusy}
                       className="rounded-md border border-accent-cyan/40 bg-ink-900 px-4 py-2 font-mono text-[10px] uppercase tracking-widest text-accent-cyan transition hover:bg-accent-cyan/10 disabled:opacity-50"
                     >
-                      Submit via Lit (Mock)
+                      Execute via Squads
                     </button>
                   )}
                   {hasApproved(selected) && selected.status === 'pending' && (

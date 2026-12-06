@@ -6,18 +6,32 @@ vi.mock('@keymesh/sdk', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@keymesh/sdk')>();
   return {
     ...actual,
-    hashProposal: vi.fn().mockResolvedValue(new Uint8Array(32)),
-    mlDsaSign: vi.fn().mockReturnValue(new Uint8Array(64)),
-    fromHex: vi.fn().mockReturnValue(new Uint8Array(32)),
-    toHex: vi.fn().mockReturnValue('aabbcc'),
-    signSolanaTxViaLit: vi.fn().mockResolvedValue({ signedTxBase64: 'mock-tx', signature: 'mock-sig' }),
+    approveWithAttestation: (...args: unknown[]) => mockApproveWithAttestation(...args),
   };
 });
 
+const mockApproveWithAttestation = vi.fn().mockResolvedValue({
+  memberPubkey: 'founder123',
+  signature: 'approve-sig',
+  signedAt: 1,
+  pqSignature: 'aabb',
+});
+const mockMultisig = {
+  execute: vi.fn().mockResolvedValue('execute-sig'),
+};
+
+vi.mock('../hooks/useMultisig', () => ({
+  useMultisig: () => mockMultisig,
+}));
+
 vi.mock('motion/react', () => ({
   motion: {
-    div: ({ children, ...props }: { children: React.ReactNode }) => <div {...props}>{children}</div>,
-    form: ({ children, ...props }: { children: React.ReactNode }) => <form {...props}>{children}</form>,
+    div: ({ children, ...props }: { children: React.ReactNode }) => (
+      <div {...props}>{children}</div>
+    ),
+    form: ({ children, ...props }: { children: React.ReactNode }) => (
+      <form {...props}>{children}</form>
+    ),
   },
   AnimatePresence: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
@@ -56,15 +70,15 @@ const mockIdentity = {
 
 const mockTreasuryState = {
   wallet: {
-    pkpEthAddress: '0x1234',
-    pkpTokenId: 'token-1',
-    pkpPublicKey: '0xabcd',
-    wrappedKeyId: 'wrap-1',
+    multisigAddress: 'multisig123',
+    createKey: 'createKey123',
+    vaultIndex: 0,
     solanaAddress: 'treasurySolana123',
-    network: 'datil-test' as const,
+    programId: 'SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf',
+    network: 'solana-devnet' as const,
     createdAt: Date.now(),
-    syncAccountPubkey: 'AC5iW7y9smtbaJehReMYHHiAhhzjp57PDKxqDu39Srt3',
-    syncAccountSecretKey: 'avfPBZQVJoW7ZydimkUyAP587DX8MpWyXTpA2yrcQcpkJnxnLLDJek87jyrpmsE3GWUVDhFedeGaJK1STsjpqYX',
+    syncAccountPubkey: 'syncAccount123',
+    syncAccountSecretKey: 'not-used-in-this-test',
   },
   members: [{ solanaPubkey: 'founder123', label: 'Me', joinedAt: Date.now() }],
   threshold: 1,
@@ -117,7 +131,9 @@ describe('DashboardScreen', () => {
     const recipientInput = screen.getByPlaceholderText(/solana address…/i);
     const amountInput = screen.getByPlaceholderText(/0\.0/i);
 
-    fireEvent.change(recipientInput, { target: { value: 'Recipient1234567890123456789012345678' } });
+    fireEvent.change(recipientInput, {
+      target: { value: 'Recipient1234567890123456789012345678' },
+    });
     fireEvent.change(amountInput, { target: { value: '1.5' } });
 
     const form = screen.getByRole('button', { name: /create proposal/i }).closest('form');
@@ -128,7 +144,11 @@ describe('DashboardScreen', () => {
     await waitFor(() => {
       expect(mockCreateProposal).toHaveBeenCalledTimes(1);
     });
-    expect(mockCreateProposal).toHaveBeenCalledWith('Recipient1234567890123456789012345678', 1.5);
+    expect(mockCreateProposal).toHaveBeenCalledWith(
+      mockMultisig,
+      'Recipient1234567890123456789012345678',
+      1.5,
+    );
     expect(mockOnRefresh).not.toHaveBeenCalled();
   });
 
@@ -140,7 +160,9 @@ describe('DashboardScreen', () => {
           proposal: {
             proposalId: 'prop-1',
             treasuryAddress: 'treasurySolana123',
-            unsignedTxBase64: 'dGVzdA==',
+            multisigAddress: 'multisig123',
+            transactionIndex: '3',
+            instructionHash: 'ab'.repeat(32),
             description: 'Transfer 1 SOL to Alice',
             threshold: 1,
             totalMembers: 1,
@@ -185,7 +207,9 @@ describe('DashboardScreen', () => {
           proposal: {
             proposalId: 'prop-1',
             treasuryAddress: 'treasurySolana123',
-            unsignedTxBase64: 'dGVzdA==',
+            multisigAddress: 'multisig123',
+            transactionIndex: '3',
+            instructionHash: 'ab'.repeat(32),
             description: 'Transfer 1 SOL to Alice',
             threshold: 1,
             totalMembers: 1,
@@ -219,6 +243,17 @@ describe('DashboardScreen', () => {
     await waitFor(() => {
       expect(mockApproveProposal).toHaveBeenCalledTimes(1);
     });
+    // on-chain approval at the Squads tx index, checked against the shown hash
+    expect(mockApproveWithAttestation).toHaveBeenCalledWith(
+      mockMultisig,
+      3n,
+      expect.objectContaining({ solanaPubkey: 'founder123', pqSecretKey: 'secret' }),
+      'ab'.repeat(32),
+    );
+    expect(mockApproveProposal).toHaveBeenCalledWith(
+      'prop-1',
+      expect.objectContaining({ signature: 'approve-sig' }),
+    );
     expect(mockOnRefresh).toHaveBeenCalledTimes(1);
   });
 
@@ -230,7 +265,9 @@ describe('DashboardScreen', () => {
           proposal: {
             proposalId: 'prop-1',
             treasuryAddress: 'treasurySolana123',
-            unsignedTxBase64: 'dGVzdA==',
+            multisigAddress: 'multisig123',
+            transactionIndex: '3',
+            instructionHash: 'ab'.repeat(32),
             description: 'Transfer 1 SOL to Alice',
             threshold: 1,
             totalMembers: 1,
@@ -259,10 +296,10 @@ describe('DashboardScreen', () => {
     );
 
     fireEvent.click(screen.getByText(/transfer 1 sol to alice/i));
-    expect(screen.getByRole('button', { name: /submit via lit/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /execute via squads/i })).toBeInTheDocument();
   });
 
-  it('submits a ready proposal via mock lit signer', async () => {
+  it('executes a ready proposal through the multisig provider', async () => {
     const stateReady = {
       ...mockTreasuryState,
       proposals: {
@@ -270,7 +307,9 @@ describe('DashboardScreen', () => {
           proposal: {
             proposalId: 'prop-1',
             treasuryAddress: 'treasurySolana123',
-            unsignedTxBase64: 'dGVzdA==',
+            multisigAddress: 'multisig123',
+            transactionIndex: '3',
+            instructionHash: 'ab'.repeat(32),
             description: 'Transfer 1 SOL to Alice',
             threshold: 1,
             totalMembers: 1,
@@ -299,11 +338,13 @@ describe('DashboardScreen', () => {
     );
 
     fireEvent.click(screen.getByText(/transfer 1 sol to alice/i));
-    fireEvent.click(screen.getByRole('button', { name: /submit via lit/i }));
+    fireEvent.click(screen.getByRole('button', { name: /execute via squads/i }));
 
     await waitFor(() => {
       expect(mockSubmitProposal).toHaveBeenCalledTimes(1);
     });
+    expect(mockMultisig.execute).toHaveBeenCalledWith(3n);
+    expect(mockSubmitProposal).toHaveBeenCalledWith('prop-1', 'execute-sig');
     expect(mockOnRefresh).toHaveBeenCalledTimes(1);
   });
 });

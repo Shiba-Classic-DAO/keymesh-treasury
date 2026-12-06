@@ -2,29 +2,37 @@ import { useState, useCallback, useEffect, useRef } from 'react';
 import {
   SecureStorage,
   createInitialTreasuryState,
-  addMember,
   addProposal,
   recordApproval,
   markSubmitted,
-  SolanaChainAdapter,
   solToLamports,
   SolanaStateSync,
+  fromHex,
+  toHex,
   type TreasuryState,
   type TreasuryWalletDescriptor,
   type Member,
   type TransactionProposal,
   type ApprovalRecord,
   type SyncStatus,
+  type MultisigProvider,
 } from '@keymesh/sdk';
 
 const STORAGE_DOMAIN = 'treasury';
 const STORAGE_KEY = 'state';
 
-export function useTreasury(storage: SecureStorage | null, signerPqSecretKey?: string, signerPqPublicKey?: string) {
+export function useTreasury(
+  storage: SecureStorage | null,
+  signerPqSecretKey?: string,
+  signerPqPublicKey?: string,
+) {
   const [treasuryState, setTreasuryState] = useState<TreasuryState | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle');
   const syncRef = useRef<SolanaStateSync | null>(null);
+  // The sync layer verifies remote blobs against the state this device trusts.
+  const trustedRef = useRef<TreasuryState | null>(null);
+  trustedRef.current = treasuryState;
 
   const load = useCallback(async () => {
     if (!storage) {
@@ -60,6 +68,7 @@ export function useTreasury(storage: SecureStorage | null, signerPqSecretKey?: s
       syncAccountPubkey: wallet.syncAccountPubkey,
       syncAccountSecretKey: wallet.syncAccountSecretKey,
       syncKey: treasuryState.syncKey,
+      getTrustedState: () => trustedRef.current,
     });
     syncRef.current = sync;
 
@@ -76,7 +85,11 @@ export function useTreasury(storage: SecureStorage | null, signerPqSecretKey?: s
       clearInterval(iv);
       sync.unsubscribe();
     };
-  }, [treasuryState?.wallet.syncAccountPubkey, treasuryState?.wallet.syncAccountSecretKey, storage]);
+  }, [
+    treasuryState?.wallet.syncAccountPubkey,
+    treasuryState?.wallet.syncAccountSecretKey,
+    storage,
+  ]);
 
   const publishIfReady = useCallback(
     async (state: TreasuryState) => {
@@ -85,8 +98,8 @@ export function useTreasury(storage: SecureStorage | null, signerPqSecretKey?: s
       try {
         await syncRef.current.publish(
           state,
-          new Uint8Array(signerPqSecretKey.split(',').map(Number)),
-          new Uint8Array(signerPqPublicKey.split(',').map(Number)),
+          fromHex(signerPqSecretKey),
+          fromHex(signerPqPublicKey),
         );
       } catch {
         // offline or RPC error — local state is already saved
@@ -96,9 +109,14 @@ export function useTreasury(storage: SecureStorage | null, signerPqSecretKey?: s
   );
 
   const createTreasury = useCallback(
-    async (wallet: TreasuryWalletDescriptor, founder: Member, threshold: number) => {
+    async (
+      wallet: TreasuryWalletDescriptor,
+      founder: Member,
+      threshold: number,
+      otherMembers: Member[] = [],
+    ) => {
       if (!storage) throw new Error('Storage not initialized');
-      const state = createInitialTreasuryState(wallet, founder, threshold);
+      const state = createInitialTreasuryState(wallet, founder, threshold, otherMembers);
       await storage.put(STORAGE_DOMAIN, STORAGE_KEY, state);
       setTreasuryState(state);
       await publishIfReady(state);
@@ -107,34 +125,27 @@ export function useTreasury(storage: SecureStorage | null, signerPqSecretKey?: s
     [storage, publishIfReady],
   );
 
-  const addMemberToTreasury = useCallback(
-    async (member: Member) => {
-      if (!storage) throw new Error('Storage not initialized');
-      if (!treasuryState) throw new Error('No treasury exists');
-      const next = addMember(treasuryState, member);
-      await storage.put(STORAGE_DOMAIN, STORAGE_KEY, next);
-      setTreasuryState(next);
-      await publishIfReady(next);
-      return next;
-    },
-    [storage, treasuryState, publishIfReady],
-  );
-
+  /**
+   * Create a Squads vault transaction and proposal on chain, then record it
+   * locally. Threshold and member count are read from the chain.
+   */
   const createProposalAction = useCallback(
-    async (to: string, amountSol: number) => {
+    async (multisig: MultisigProvider | null, to: string, amountSol: number) => {
       if (!storage) throw new Error('Storage not initialized');
       if (!treasuryState) throw new Error('No treasury exists');
-      const adapter = new SolanaChainAdapter('solana-devnet', treasuryState.wallet.solanaAddress);
-      const unsignedTx = await adapter.buildTransfer(to, solToLamports(amountSol));
-      const unsignedTxBase64 = btoa(Array.from(unsignedTx, (b) => String.fromCharCode(b)).join(''));
+      if (!multisig) throw new Error('Connect a member wallet first');
+      const config = await multisig.readConfig();
+      const proposed = await multisig.proposeTransfer(to, solToLamports(amountSol));
       const proposal: TransactionProposal = {
         proposalId: crypto.randomUUID(),
         treasuryAddress: treasuryState.wallet.solanaAddress,
-        unsignedTxBase64,
+        multisigAddress: treasuryState.wallet.multisigAddress,
+        transactionIndex: proposed.transactionIndex.toString(),
+        instructionHash: toHex(proposed.instructionHash),
         description: `Transfer ${amountSol} SOL to ${to.slice(0, 16)}…`,
-        threshold: treasuryState.threshold,
-        totalMembers: treasuryState.members.length,
-        proposedBy: treasuryState.members[0]?.solanaPubkey ?? '',
+        threshold: config.threshold,
+        totalMembers: config.members.length,
+        proposedBy: multisig.signerAddress(),
         proposedAt: Date.now(),
         expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000,
       };
@@ -184,7 +195,6 @@ export function useTreasury(storage: SecureStorage | null, signerPqSecretKey?: s
     isLoading,
     syncStatus,
     createTreasury,
-    addMemberToTreasury,
     createProposal: createProposalAction,
     approveProposal,
     submitProposal,

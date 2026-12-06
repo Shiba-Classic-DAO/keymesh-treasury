@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { motion } from 'motion/react';
-import { mockMintTreasuryWallet, type Member } from '@keymesh/sdk';
+import { describeTreasuryWallet, type Member } from '@keymesh/sdk';
 import { useSecureStorage } from '../hooks/useSecureStorage';
 import { useTreasury } from '../hooks/useTreasury';
+import { useMultisig } from '../hooks/useMultisig';
 import type { MemberIdentity } from '../hooks/useMemberIdentity';
 
 export function TreasurySetupScreen({
@@ -15,8 +16,9 @@ export function TreasurySetupScreen({
   onReset: () => Promise<void>;
 }) {
   const { storage } = useSecureStorage();
-  const { createTreasury, addMemberToTreasury } = useTreasury(storage);
-  const [threshold, setThreshold] = useState(2);
+  const { createTreasury } = useTreasury(storage);
+  const multisig = useMultisig();
+  const [threshold, setThreshold] = useState(1);
   const [invitees, setInvitees] = useState('');
   const [isCreating, setIsCreating] = useState(false);
   const [error, setError] = useState('');
@@ -31,7 +33,8 @@ export function TreasurySetupScreen({
     setIsCreating(true);
 
     try {
-      const wallet = await mockMintTreasuryWallet();
+      if (!multisig)
+        throw new Error('Connect a wallet first: it pays for and signs the multisig creation');
 
       const founder: Member = {
         solanaPubkey: identity.solanaPubkey,
@@ -40,25 +43,30 @@ export function TreasurySetupScreen({
         joinedAt: identity.joinedAt,
       };
 
-      await createTreasury(wallet, founder, Math.max(1, threshold));
-
-      const pubkeys = invitees
-        .split(/[\n,]+/)
-        .map((s) => s.trim())
-        .filter((s) => s.length > 0);
-
-      for (const pubkey of pubkeys) {
-        try {
-          await addMemberToTreasury({
-            solanaPubkey: pubkey,
-            label: 'Member',
-            joinedAt: Date.now(),
-          });
-        } catch (err) {
-          // dedupe or invalid pubkey — skip for now
-          console.warn('Skipping member:', pubkey, err);
-        }
+      const invited = [
+        ...new Set(
+          invitees
+            .split(/[\n,]+/)
+            .map((s) => s.trim())
+            .filter((s) => s.length > 0 && s !== founder.solanaPubkey),
+        ),
+      ];
+      const members = [founder.solanaPubkey, ...invited];
+      const m = Math.max(1, threshold);
+      if (m > members.length) {
+        throw new Error(`Threshold ${m} needs at least ${m} members; you listed ${members.length}`);
       }
+
+      // Members and threshold are fixed on chain at creation. Later changes
+      // need an M-of-N Squads config transaction.
+      const created = await multisig.createMultisig({ members, threshold: m });
+      const wallet = describeTreasuryWallet(created, 'solana-devnet');
+      const others: Member[] = invited.map((pubkey) => ({
+        solanaPubkey: pubkey,
+        label: 'Member',
+        joinedAt: Date.now(),
+      }));
+      await createTreasury(wallet, founder, m, others);
 
       await onComplete();
     } catch (err) {
@@ -90,7 +98,10 @@ export function TreasurySetupScreen({
 
         <form onSubmit={handleSubmit} className="mt-8 space-y-5">
           <div>
-            <label htmlFor="threshold" className="block font-mono text-[10px] uppercase tracking-widest text-ink-400">
+            <label
+              htmlFor="threshold"
+              className="block font-mono text-[10px] uppercase tracking-widest text-ink-400"
+            >
               Approvals needed (threshold)
             </label>
             <input
@@ -106,7 +117,10 @@ export function TreasurySetupScreen({
           </div>
 
           <div>
-            <label htmlFor="invitees" className="block font-mono text-[10px] uppercase tracking-widest text-ink-400">
+            <label
+              htmlFor="invitees"
+              className="block font-mono text-[10px] uppercase tracking-widest text-ink-400"
+            >
               Invite members (Solana pubkeys, comma or newline separated)
             </label>
             <textarea
@@ -124,13 +138,11 @@ export function TreasurySetupScreen({
             disabled={isCreating}
             className="w-full rounded-md border border-accent-lime/40 bg-ink-900 px-4 py-2 font-mono text-[10px] uppercase tracking-widest text-accent-lime transition hover:bg-accent-lime/10 disabled:opacity-50"
           >
-            {isCreating ? 'Creating Treasury…' : 'Create Treasury Wallet'}
+            {isCreating ? 'Creating Squads multisig…' : 'Create Treasury Wallet'}
           </button>
         </form>
 
-        {error && (
-          <p className="mt-4 font-mono text-[11px] text-accent-rust">{error}</p>
-        )}
+        {error && <p className="mt-4 font-mono text-[11px] text-accent-rust">{error}</p>}
 
         <div className="mt-6 flex justify-between border-t border-ink-700 pt-4">
           <p className="font-mono text-[11px] text-ink-400">
