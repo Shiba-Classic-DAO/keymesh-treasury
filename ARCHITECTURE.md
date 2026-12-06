@@ -13,7 +13,12 @@
 2. **No single-party custody.** Funds move only after M distinct members approved a
    proposal on chain. The Squads program enforces membership, permissions and the
    threshold. The multisig is created without a config authority, so changing members or
-   the threshold also needs an M-of-N vote.
+   the threshold also needs an M-of-N vote: a missing authority is stored as the default
+   key ([`multisig_create.rs` L88](https://github.com/Squads-Protocol/v4/blob/3a39735d0c56249bf2ce4b16b3229d7be87ad55f/programs/squads_multisig_program/src/instructions/multisig_create.rs#L88)), the direct
+   config instructions need the authority as signer
+   ([`multisig_config.rs` L57-58](https://github.com/Squads-Protocol/v4/blob/3a39735d0c56249bf2ce4b16b3229d7be87ad55f/programs/squads_multisig_program/src/instructions/multisig_config.rs#L57-L58)), and config
+   transactions, which are voted like payments, are only allowed when the authority is the
+   default key ([`config_transaction_create.rs` L47-52](https://github.com/Squads-Protocol/v4/blob/3a39735d0c56249bf2ce4b16b3229d7be87ad55f/programs/squads_multisig_program/src/instructions/config_transaction_create.rs#L47-L52)).
 
 3. **PQ-hardened in every layer we control.** Storage, recovery material, state sync and
    approval attestations use NIST post-quantum primitives (ML-KEM-768, ML-DSA-65) plus
@@ -107,7 +112,13 @@ encrypted with key and location bound as additional data.
 - **Instruction hash:** SHA-256 over a length-prefixed, domain-tagged encoding of the vault
   transaction message (signer counts, account keys, compiled instructions, lookups). It is
   computed from the stored `VaultTransaction` account, and before creation from the bytes
-  the SDK sends; a test checks both give the same hash.
+  the SDK sends. The two agree because the program deserialises the sent message and copies
+  it field by field after bounds checks, without reordering
+  ([`vault_transaction_create.rs` L80-81, L120](https://github.com/Squads-Protocol/v4/blob/3a39735d0c56249bf2ce4b16b3229d7be87ad55f/programs/squads_multisig_program/src/instructions/vault_transaction_create.rs#L80-L120),
+  [`vault_transaction.rs` L134-194](https://github.com/Squads-Protocol/v4/blob/3a39735d0c56249bf2ce4b16b3229d7be87ad55f/programs/squads_multisig_program/src/state/vault_transaction.rs#L134-L194)). The unit test
+  only checks that the encoder gives the same hash for the SDK-decoded message and for a
+  `VaultTransaction` account holding it; it does not run the program. No devnet run has
+  confirmed this end to end yet.
 
 ### `approval-attestation.ts`
 
@@ -163,7 +174,9 @@ transitions (`addProposal`, `recordApproval`, `markSubmitted`, ...). A proposal'
    The result carries the Squads transaction index and the instruction hash.
 4. **Approve.** Each member checks the hash, then `approveWithAttestation`: on-chain
    Ed25519 approval plus a stored ML-DSA-65 attestation. The proposal turns `Approved` on
-   chain once M members voted.
+   chain once the number of approvals reaches the threshold
+   ([`proposal_vote.rs` L96](https://github.com/Squads-Protocol/v4/blob/3a39735d0c56249bf2ce4b16b3229d7be87ad55f/programs/squads_multisig_program/src/instructions/proposal_vote.rs#L96),
+   [`proposal.rs` L56-61](https://github.com/Squads-Protocol/v4/blob/3a39735d0c56249bf2ce4b16b3229d7be87ad55f/programs/squads_multisig_program/src/state/proposal.rs#L56-L61)).
 5. **Execute.** Any member with Execute permission calls `execute(index)`. The program signs
    for the vault PDA and runs the transfer.
 

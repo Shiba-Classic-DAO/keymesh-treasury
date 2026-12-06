@@ -27,7 +27,7 @@ See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the design in full.
 > Still in place: the post-quantum crypto layer, `SecureStorage`, the abstractions, the
 > Solana chain adapter and the treasury state model. No funds were ever held.
 >
-> Tests: SDK 83, web app 41, all passing. The devnet demo script is written but has not
+> Tests: SDK 85, web app 42, all passing. The devnet demo script is written but has not
 > completed a run: the public devnet RPC faucet answers airdrop requests with HTTP 410.
 >
 > The concept behind this code is described in the paper
@@ -57,6 +57,11 @@ See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the design in full.
 
 - Changing members or threshold after creation. On Squads this is a config transaction
   voted M-of-N; the UI does not offer it yet.
+- Collecting invitees' ML-DSA keys. Setup only takes their Solana addresses, so invited
+  members have no `pqPublicKey` in the local registry. Until that exists, with M ≥ 2 the
+  ML-DSA approval quorum can never be met, a state blob published by an invitee is
+  rejected, and a state change that would add their keys cannot collect M config
+  signatures. On-chain approvals and execution are not affected.
 - Rotating the state-sync key when a member leaves (see "Security notes").
 - A completed devnet run of `packages/sdk/scripts/devnet-demo.ts` (faucet closed).
 
@@ -99,7 +104,7 @@ Datil-test" header. That header no longer exists in the code.
 2. **No single point of compromise.** Every payment needs M distinct member approvals,
    checked by the Squads program on chain. The multisig is created without a config
    authority, so no single key can change members or the threshold; that takes an M-of-N
-   config transaction too.
+   config transaction too (Squads source lines are cited in `ARCHITECTURE.md`).
 
 3. **Post-quantum hardened where the client is in control.** Storage at rest, recovery
    material, state sync and approval attestations use NIST PQC primitives (ML-KEM-768,
