@@ -1,240 +1,223 @@
 # keymesh-treasury — architecture
 
-> DAO multi-sig treasury wallet with rotating shares, stable Solana address, and a post-quantum hardened client stack.
+> DAO treasury on Solana: M-of-N approval through a Squads v4 multisig, a treasury address
+> that survives member changes, and a post-quantum hardened client stack.
 
 ## Design principles
 
-1. **Stable address forever.** The treasury's Solana address never changes,
-   regardless of how members come and go, how Lit's internal nodes rotate
-   their shares, or how the underlying crypto primitives evolve. This is the
-   product promise and the architectural invariant.
+1. **Stable treasury address.** The treasury address is the Squads vault PDA. It is derived
+   from the multisig account address and a vault index, and member or threshold changes
+   edit that multisig account in place, so the address stays the same while the treasury
+   remains on that multisig. Sources are cited in the README ("What's the USP").
 
-2. **PQ-hardened in every layer we control.** Storage, recovery material,
-   inter-party communication, and off-chain attestations all use
-   NIST-finalised post-quantum primitives (ML-KEM-768, ML-DSA-65) plus
-   AES-256-GCM today. On-chain signatures remain bound to chain primitives
-   (Ed25519 for Solana) until those chains adopt PQ.
+2. **No single-party custody.** Funds move only after M distinct members approved a
+   proposal on chain. The Squads program enforces membership, permissions and the
+   threshold. The multisig is created without a config authority, so changing members or
+   the threshold also needs an M-of-N vote.
 
-3. **Migration-ready by abstraction.** Every signing operation, every
-   encryption operation, every persisted artifact goes through versioned
-   interfaces. Future primitive swaps are provider changes, not rewrites.
+3. **PQ-hardened in every layer we control.** Storage, recovery material, state sync and
+   approval attestations use NIST post-quantum primitives (ML-KEM-768, ML-DSA-65) plus
+   AES-256-GCM. **On-chain signatures are Ed25519** (wallet signatures checked by Solana and
+   the Squads program). They are not post-quantum, and stay so until Solana adopts a PQ
+   signature scheme.
 
-4. **No single-party custody.** The treasury's signing key lives inside Lit's
-   decentralised network as a threshold-encrypted Wrapped Key. No member's
-   device ever holds the full signing material. Lit's own nodes rotate their
-   shares periodically (DKG resharing) — that's the "automatic" rotation
-   layer.
+4. **Migration-ready by abstraction.** Signing, encryption, the chain and the multisig all
+   sit behind versioned interfaces. Swapping a primitive or a custody backend is a provider
+   change, not a rewrite. The Lit Protocol backend of May 2026 was replaced this way.
 
-5. **M-of-N approvals enforced in TEE.** Member approval thresholds are
-   enforced inside a Lit Action running in the Trusted Execution Environment.
-   The signing key is only decrypted for use when the policy is met.
+5. **The chain is the authority.** Members, threshold and proposal status are read from the
+   on-chain multisig and proposal accounts. Local state mirrors them for display and never
+   gates a payment.
 
-## System diagram
+## Layers
 
 ```
-┌────────────────────────────────────────────────────────────────────────────┐
-│                              MEMBER DEVICES                                │
-│                                                                            │
-│  ┌──────────────────┐    ┌──────────────────┐    ┌──────────────────┐      │
-│  │  Member A        │    │  Member B        │    │  Member N        │      │
-│  │  ─────────────   │    │  ─────────────   │    │  ─────────────   │      │
-│  │  React UI        │    │  React UI        │    │  React UI        │      │
-│  │  PQ SecureStorage│    │  PQ SecureStorage│    │  PQ SecureStorage│      │
-│  │  ML-DSA keypair  │    │  ML-DSA keypair  │    │  ML-DSA keypair  │      │
-│  │  Solana keypair  │    │  Solana keypair  │    │  Solana keypair  │      │
-│  └────────┬─────────┘    └────────┬─────────┘    └────────┬─────────┘      │
-│           │                       │                       │                │
-└───────────┼───────────────────────┼───────────────────────┼────────────────┘
-            │                       │                       │
-            │     (SIWS auth + signed approval records)     │
-            │                       │                       │
-            ▼                       ▼                       ▼
-┌────────────────────────────────────────────────────────────────────────────┐
-│                          LIT PROTOCOL NETWORK                              │
-│                          (Datil-test → Datil)                              │
-│                                                                            │
-│  PKP (secp256k1)  ──owns──▶  Solana Wrapped Key (Ed25519, encrypted)       │
-│                                                                            │
-│  ApprovalLitAction (IPFS-deployed):                                        │
-│    inside TEE: verify M-of-N approvals → sign Solana tx → return           │
-│                                                                            │
-│  Internal: threshold shares of Wrapped Key across Lit nodes; periodic      │
-│            DKG resharing.                                                  │
-└─────────────────────────────────┬──────────────────────────────────────────┘
-                                  │
-                            (signed Solana tx)
-                                  │
-                                  ▼
-┌────────────────────────────────────────────────────────────────────────────┐
-│                              SOLANA NETWORK                                │
-│                                                                            │
-│  Treasury address (stable):                                                │
-│    Ed25519 pubkey derived from Lit Wrapped Key — same forever              │
-│                                                                            │
-│  All inbound/outbound transfers happen on this single address.             │
-└────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ apps/web  (React UI)                                                         │
+│   screens: Onboarding · TreasurySetup · Dashboard · Recovery                 │
+│   hooks:   useMultisig (wallet → MultisigProvider) · useTreasury · ...       │
+│   imports only @keymesh/sdk; never @sqds/multisig                            │
+└───────────────┬───────────────────────────────┬──────────────────────────────┘
+                │ MultisigProvider              │ TreasuryState, SecureStorage,
+                │ approveWithAttestation        │ SolanaStateSync
+┌───────────────▼───────────────────────────────▼──────────────────────────────┐
+│ packages/sdk                                                                 │
+│                                                                              │
+│  abstractions.ts      SigningProvider · EncryptionProvider · ChainAdapter    │
+│                       MultisigProvider · TransactionSigner                   │
+│                                                                              │
+│  squads-adapter.ts    SquadsMultisigAdapter implements MultisigProvider      │
+│                       create · vault PDA · propose · approve · execute       │
+│                       instruction hash (canonical encoding + SHA-256)        │
+│                                                                              │
+│  approval-attestation ML-DSA-65 over (multisig, tx index, instruction hash)  │
+│                       quorum check against on-chain members/threshold        │
+│                                                                              │
+│  state-sync.ts        AES-GCM blob + ML-DSA signature, trust checks          │
+│  treasury.ts          state model and types                                  │
+│  pq-crypto.ts · secure-storage.ts · recovery.ts · solana-client.ts           │
+└───────────────┬──────────────────────────────────────────────────────────────┘
+                │ @sqds/multisig 2.1.4 builders, signed by the member wallet
+┌───────────────▼──────────────────────────────────────────────────────────────┐
+│ Solana                                                                       │
+│  Squads v4 program  SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf              │
+│    Multisig account (members, threshold, tx index)                           │
+│    VaultTransaction + Proposal accounts per payment                          │
+│    Vault PDA = treasury address (holds the funds)                            │
+│  Memo program: encrypted state-sync blobs                                    │
+└──────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ## Components
 
-### `src/lib/pq-crypto.ts`
+### `pq-crypto.ts`
 
-The post-quantum primitives. Single source of truth for ML-KEM-768, ML-DSA-65,
-AES-256-GCM, HKDF-SHA-256, and the versioned envelope format (`PqEnvelope`).
+ML-KEM-768, ML-DSA-65, AES-256-GCM, HKDF-SHA-256 and the versioned envelope format
+(`PqEnvelope`). `sealToRecipient` / `openEnvelope` for anything sent to another party.
 
-Use `sealToRecipient(pubkey, plaintext)` to encrypt anything destined for
-another party (recovery shares, inter-member messages, backups). Use
-`openEnvelope(secretkey, envelope)` to decrypt.
+### `secure-storage.ts`
 
-### `src/lib/secure-storage.ts`
+PQ-hardened IndexedDB wrapper. Domain-separated keys derived from a root key, which comes
+from a passphrase via HKDF (POC; production needs Argon2id). Values are AES-256-GCM
+encrypted with key and location bound as additional data.
 
-PQ-hardened IndexedDB wrapper. Domain-separated keys derived from a root key,
-which in turn comes from a user passphrase via HKDF (POC; production needs
-Argon2id). All values encrypted with AES-256-GCM with the key+location bound
-as additional authenticated data, so an attacker can't move ciphertexts
-around to confuse the system.
+### `abstractions.ts`
 
-### `src/lib/abstractions.ts`
+- `SigningProvider`, `EncryptionProvider`: crypto behind capability-reporting interfaces.
+- `ChainAdapter`: the target chain.
+- `MultisigProvider`: M-of-N custody. `createMultisig`, `vaultAddress`, `readConfig`,
+  `proposeTransfer`, `instructionHash`, `approve`, `proposalInfo`, `execute`.
+- `TransactionSigner`: one member's signer. In the browser it wraps the wallet adapter's
+  `signTransaction`; in scripts and tests, `keypairSigner(Keypair)`.
 
-The migration-ready interfaces:
+### `squads-adapter.ts`
 
-- `SigningProvider` — produces signatures; reports `scheme`, `threshold`,
-  `postQuantum` capabilities. Today's implementations: Lit PKP for chain ops
-  (ECDSA→Ed25519), ML-DSA-65 for off-chain attestations. Tomorrow: threshold
-  ML-DSA when Lit and chains support it.
-- `EncryptionProvider` — same pattern for encryption.
-- `ChainAdapter` — abstracts target chain. Today: Solana. Tomorrow: Ethereum,
-  Bitcoin, etc. The treasury state model never names a chain directly.
+`SquadsMultisigAdapter` builds every transaction with the `@sqds/multisig` builders
+(`transactions.*`, `instructions.*`) and has the member's wallet sign it.
 
-### `src/lib/lit-client.ts`
+- **Create:** `multisigCreateV2` with a fresh `createKey`, `configAuthority: null`,
+  `timeLock: 0`, all members with full permissions. The fee treasury is read from the
+  on-chain `ProgramConfig` account. The threshold is checked against the member count first.
+- **Propose:** `vault_transaction_create` + `proposal_create` in one transaction, at the
+  next transaction index read from the multisig account. The wrapped message is a System
+  Program transfer out of the vault PDA.
+- **Approve:** `proposal_approve`, signed by the member.
+- **Execute:** refused unless the on-chain proposal is `Approved` and at least the on-chain
+  threshold of current voters is in its approval list; then `vault_transaction_execute`.
+- **Instruction hash:** SHA-256 over a length-prefixed, domain-tagged encoding of the vault
+  transaction message (signer counts, account keys, compiled instructions, lookups). It is
+  computed from the stored `VaultTransaction` account, and before creation from the bytes
+  the SDK sends; a test checks both give the same hash.
 
-Lit Protocol integration. Provides:
+### `approval-attestation.ts`
 
-- `getLitClient(network)` — connect to Datil-dev / Datil-test / Datil.
-- `mintTreasuryWallet()` — STUB; mints a PKP and attaches a Solana Wrapped Key.
-- `APPROVAL_LIT_ACTION_SOURCE` — the Lit Action that enforces M-of-N approvals
-  inside the TEE before permitting the Wrapped Key to sign.
-- `signSolanaTxViaLit()` — STUB; calls `signTransactionWithEncryptedKey` from
-  `@lit-protocol/wrapped-keys` after the approval action succeeds.
+Each member signs, with ML-DSA-65:
 
-The two STUBs are the next-session work — the API shape is correct and
-references the current Lit docs, but the actual SDK call wiring needs to be
-filled in.
+```
+"keymesh/squads-v4/approval" ‖ version (1 byte) ‖ multisig PDA (32) ‖ tx index (u64 LE) ‖ instruction hash (32)
+```
 
-### `src/lib/solana-client.ts`
+`approveWithAttestation` reads the instruction hash from chain, refuses if it differs from
+the hash the member was shown, sends the on-chain approval, then signs the attestation.
+`verifyApprovalQuorum` counts a record only if its member is an on-chain voter, the member
+is in the local registry with an ML-DSA key, and the signature verifies with that key. The
+key a record carries is ignored.
 
-`SolanaChainAdapter` implementing `ChainAdapter`. Functional today for
-balance reads, building System Program transfers, and broadcasting signed
-transactions.
+These attestations do not move funds. They are evidence: years later, an approval can be
+proven with a post-quantum signature even if Ed25519 is broken by then.
 
-### `src/lib/treasury.ts`
+### `state-sync.ts`
 
-State model: `TreasuryState` with members, threshold, epoch counter, proposal
-queue. Pure functions (`addMember`, `removeMember`, `recordApproval`,
-`markSubmitted`) for state transitions. Persists to `SecureStorage`.
+The treasury state is shared as an AES-256-GCM blob in Memo transactions on a sync account,
+signed with the publisher's ML-DSA-65 key. A remote blob is adopted only if:
 
-## Transaction flow (end-to-end)
+1. its signer key belongs to a member of the locally trusted state;
+2. the decrypted state passes a schema check and its timestamp matches the signed one;
+3. a change of wallet, members, threshold or syncKey carries ML-DSA config attestations
+   (`configDigest`, `signConfig`) from at least `threshold` members of the trusted state.
 
-1. **Propose.** A member builds an unsigned Solana tx via
-   `SolanaChainAdapter.buildTransfer()`, wraps it in a `TransactionProposal`,
-   and shares the proposal id with other members (out-of-band: a Discord/
-   Telegram link, or via a P2P channel in a later version).
+The cursor advances only after these checks, so a bad blob with a far-future timestamp
+cannot block later updates. Known gap: the syncKey is not rotated when a member is removed
+(no per-member ML-KEM key to deliver a new one yet).
 
-2. **Approve.** Each member fetches the proposal, verifies the unsigned tx
-   matches their expectation, and produces an `ApprovalRecord`:
-   - Their Solana key signs the canonical proposal hash (`hashProposal`).
-   - Their ML-DSA-65 key also signs it, for PQ-hardened off-chain attestation.
+### `solana-client.ts`
 
-3. **Collect.** Approvals accumulate (via the same out-of-band channel, or a
-   shared encrypted state mirror in a later version). Once `M` valid distinct
-   approvals are present, status flips to `ready`.
+`SolanaChainAdapter`: balances, plain transfers, broadcast. Not used for treasury payments,
+which go through the multisig.
 
-4. **Sign in TEE.** Any member triggers `signSolanaTxViaLit(descriptor,
-   sessionSigs, proposal, approvals)`. Inside Lit's TEE, the Lit Action:
-   - Verifies the proposal hash matches what members signed.
-   - Verifies each approval signature against the registered member pubkey.
-   - Counts unique valid approvals.
-   - If ≥ threshold, permits the Wrapped Key to be decrypted and the Solana
-     tx to be signed.
-   - Returns the signed transaction bytes.
+### `treasury.ts`
 
-5. **Broadcast.** `SolanaChainAdapter.submit(signedTx)` sends it to Solana.
-   State updates to `submitted`, then `confirmed` once the chain confirms.
+`TreasuryState` with the wallet descriptor (multisig address, vault PDA, program id, sync
+account), members, threshold, epoch, proposals and config attestations. Pure state
+transitions (`addProposal`, `recordApproval`, `markSubmitted`, ...). A proposal's local
+`ready` status is a hint only.
 
-At no point does any device ever hold the treasury's private key.
+## Transaction flow
 
-## Migration path: today → post-quantum on-chain
+1. **Create.** The founder lists members and M. `createMultisig` sends one transaction,
+   signed by the founder's wallet and the one-time `createKey`. The vault PDA becomes the
+   treasury address.
+2. **Fund.** Anyone sends SOL to the vault PDA (never to the multisig account itself; the
+   Squads README warns funds sent there may not be recoverable).
+3. **Propose.** A member with Initiate permission calls `proposeTransfer(to, lamports)`.
+   The result carries the Squads transaction index and the instruction hash.
+4. **Approve.** Each member checks the hash, then `approveWithAttestation`: on-chain
+   Ed25519 approval plus a stored ML-DSA-65 attestation. The proposal turns `Approved` on
+   chain once M members voted.
+5. **Execute.** Any member with Execute permission calls `execute(index)`. The program signs
+   for the vault PDA and runs the transfer.
 
-When Solana (or any target chain) adopts a PQ signature scheme:
+## Migration path to post-quantum signatures on chain
 
-1. Lit Protocol adds threshold support for the new scheme — likely
-   threshold ML-DSA-65 alongside existing Ed25519/ECDSA support.
-2. We implement a new `SigningProvider` for the threshold-ML-DSA scheme.
-3. For each treasury: an "authority transfer" transaction signed with the
-   current Ed25519 Wrapped Key transfers control to a new ML-DSA Wrapped
-   Key. The Solana address derived from the new public key is **deliberately
-   the same** (for chains that support post-key-rotation addresses) or a
-   new address is published as the migration target.
-4. The treasury state's `wallet` descriptor is updated; older artifacts
-   remain decodable via their `schemeVersion` markers.
-5. User-side UX: one click, "upgrade to post-quantum signing." Everything
-   else stays the same.
+Today every on-chain authorisation is Ed25519. When Solana supports a post-quantum signature
+scheme, two different things can happen to the address:
 
-The `SigningProvider` abstraction is what makes this a swap rather than a
-rewrite. The `VersionedArtifact` wrapper is what keeps history readable.
+- **The vault PDA can stay.** A PDA has no private key; it is derived from the multisig
+  address and the program id. If Squads (or a successor program at the same program id)
+  accepts PQ member keys, members could be swapped to PQ keys through ordinary
+  `AddMember` / `RemoveMember` config transactions and the vault address would not change.
+  Whether that becomes possible depends on Solana and on Squads, not on this project.
+- **A plain Ed25519 address cannot stay.** An address that is an Ed25519 public key is bound
+  to that key. Moving to a PQ key means a new address; funds would have to be transferred
+  and the new address published.
+
+Moving the treasury to a different program or multisig also means a new vault PDA, because
+the PDA's seeds include the multisig address and the program id.
+
+On the client side, a new `TransactionSigner` / `SigningProvider` for the PQ scheme is the
+swap; the `VersionedArtifact` and blob versions keep old records readable.
 
 ## Threat model (current scope)
 
 In scope:
-- An attacker who steals a member's device (encrypted IndexedDB, must break
-  AES-256-GCM and brute-force the passphrase).
-- An attacker who observes all network traffic (Lit Wrapped Key is encrypted
-  on-network; AES is PQ-resistant).
-- An attacker who compromises one Lit node (Lit's threshold network requires
-  compromising > threshold nodes within a single resharing window).
-- An attacker who tries to forge approvals (each approval is Solana-signed
-  by the member; the Lit Action verifies in TEE).
-- An attacker who tries to substitute the unsigned tx after approvals
-  (proposals are hashed canonically; members sign the hash; substitution
-  invalidates the hash).
+
+- A stolen member device: encrypted IndexedDB, the attacker must break AES-256-GCM or guess
+  the passphrase. One member's wallet alone cannot move funds (M ≥ 2).
+- Forged approvals: on chain, Squads checks each member's Ed25519 signature; off chain,
+  attestations are verified against registry keys only.
+- Substituting the transaction after approval: members attest to the instruction hash read
+  from the stored vault transaction and refuse to approve if it differs from what they saw.
+- A forged or replayed synced state: signer must be a trusted member; config changes need
+  M-of-N config attestations; a bad blob cannot block the cursor.
 
 Out of scope (today):
-- A compromised member device participating in approvals (we assume members
-  guard their own keys; recovery flows planned for Phase 2).
-- A chain-level adversary breaking Ed25519 via quantum cryptanalysis (will
-  require chain-level PQ migration; tracked in roadmap).
-- Traffic analysis (members' coordination patterns are not concealed by the
-  protocol; standard mitigations like Tor would layer on independently).
 
-## What's left to build (next sessions)
-
-1. **Auth flow** — SIWS / OAuth authentication producing Lit SessionSigs.
-2. **Mint flow** — PKP minting + Wrapped Key generation, persisted to
-   SecureStorage.
-3. **Member onboarding** — generate ML-DSA keypair on first launch, register
-   with the treasury.
-4. **Proposal UI** — build/preview tx, share proposal id, show approval status.
-5. **Approval UI** — verify and sign as a member, push approval to the state.
-6. **Submit flow** — bundle approvals, call Lit, broadcast result.
-7. **Lit Action deployment** — pin to IPFS, register with PKP permitted
-   actions.
-8. **Recovery shares** — generate cold recovery material under ML-KEM, allow
-   member set reconstitution after loss.
-9. **State sync** — currently SecureStorage is per-device; need a shared
-   encrypted state channel (Arweave, IPFS, or a Solana account) so all
-   members see the same proposal queue.
+- M colluding or compromised members.
+- A chain-level adversary breaking Ed25519 with a quantum computer: needs PQ signatures on
+  Solana (see the migration path).
+- A removed member reading later synced state (syncKey not rotated).
+- Bugs in the Squads program itself; see the audit reports in the Squads repository.
+- Traffic analysis of members' coordination.
 
 ## Stack
 
-| Layer | Choice |
-|---|---|
-| Build | Vite + React 18 + TypeScript |
-| Styling | Tailwind CSS (custom dark theme) |
-| Classical crypto | `@noble/curves` (secp256k1, Ed25519) |
-| Post-quantum crypto | `@noble/post-quantum` (ML-KEM, ML-DSA) |
-| Hashing | `@noble/hashes` (SHA-256, HKDF, HMAC) |
-| Symmetric | WebCrypto AES-256-GCM |
-| Storage | IndexedDB (browser native) |
-| MPC / signing | `@lit-protocol/lit-node-client` + `@lit-protocol/wrapped-keys` |
-| Chain | `@solana/web3.js` |
-| Auth | SIWS (Sign-in With Solana) — coming next session |
+| Layer               | Choice                                   |
+| ------------------- | ---------------------------------------- |
+| Build               | Vite + React 18 + TypeScript             |
+| Styling             | Tailwind CSS (custom dark theme)         |
+| Post-quantum crypto | `@noble/post-quantum` (ML-KEM, ML-DSA)   |
+| Hashing             | `@noble/hashes` (SHA-256, HKDF, HMAC)    |
+| Symmetric           | WebCrypto AES-256-GCM                    |
+| Storage             | IndexedDB (browser native)               |
+| M-of-N custody      | Squads v4 via `@sqds/multisig` 2.1.4     |
+| Chain               | `@solana/web3.js`, Solana wallet adapter |

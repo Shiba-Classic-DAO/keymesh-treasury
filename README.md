@@ -1,20 +1,34 @@
 # keymesh-treasury
 
-> A DAO multi-sig treasury wallet with rotating shares, a stable Solana address, and a post-quantum hardened client stack.
+> A DAO treasury on Solana where no single member can move funds: M-of-N approval through a
+> Squads v4 multisig, a treasury address that survives member changes, and a post-quantum
+> hardened client stack.
 
-This is the **foundation skeleton** for the product we sketched out. See
-[`ARCHITECTURE.md`](./ARCHITECTURE.md) for the design in full.
+See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the design in full.
 
-> **Status, December 2026: the Lit Protocol layer is obsolete.** This snapshot was built in
-> May 2026 against Lit's Datil network. Lit has since retired Datil and deprecated the v7 SDK
-> used here, and its successor runs signing on a single machine, which conflicts with this
-> project's rule that no single party holds the keys. The signing layer is being rebuilt on
-> [Squads v4](https://github.com/Squads-Protocol/v4), an audited Solana multisig. Still valid:
-> the post-quantum crypto layer, `SecureStorage`, the abstractions, the Solana chain adapter
-> and the treasury state model. No funds were ever held: PKP minting and signing were stubs.
+> **Status, December 2026: the signing layer is rebuilt on Squads v4.** This snapshot was
+> first built in May 2026 against Lit Protocol's Datil network. Lit has since retired Datil
+> and deprecated the v7 SDK, so the Lit layer is gone: `lit-client.ts`, the `lit-action`
+> package, every `@lit-protocol/*` dependency and `ethers`.
 >
-> The SDK tests pass (42). The web app tests in this snapshot need `@testing-library/dom`
-> added as a dev dependency.
+> What changed:
+>
+> - The treasury is a [Squads v4](https://github.com/Squads-Protocol/v4) multisig, used
+>   through the official SDK `@sqds/multisig` 2.1.4. Funds sit in the multisig's vault PDA,
+>   which is the treasury address. Create, propose, approve and execute work behind the
+>   `MultisigProvider` interface; the UI never imports Squads.
+> - Each approval is two signatures: the member's Ed25519 wallet signature on chain (this is
+>   what Squads checks and what moves funds), plus an ML-DSA-65 attestation over
+>   (multisig, transaction index, instruction hash) that is stored so the approval stays
+>   provable later.
+> - The state sync only adopts state signed by a member this device already trusts, and a
+>   change of members or threshold needs M-of-N member signatures.
+>
+> Still in place: the post-quantum crypto layer, `SecureStorage`, the abstractions, the
+> Solana chain adapter and the treasury state model. No funds were ever held.
+>
+> Tests: SDK 83, web app 41, all passing. The devnet demo script is written but has not
+> completed a run: the public devnet RPC faucet answers airdrop requests with HTTP 410.
 >
 > The concept behind this code is described in the paper
 > [Rotating Shares, Stable Address](https://github.com/Shiba-Classic-DAO/research/tree/main/rotating-shares).
@@ -26,23 +40,25 @@ This is the **foundation skeleton** for the product we sketched out. See
 
 ## Status
 
-**Implemented and self-tested:**
-- Post-quantum crypto: ML-KEM-768, ML-DSA-65, AES-256-GCM, HKDF
-- PQ envelope format with schema versioning for graceful migration
-- `SecureStorage`: encrypted IndexedDB with domain-separated keys
-- Migration-ready abstractions: `SigningProvider`, `EncryptionProvider`, `ChainAdapter`
-- Solana chain adapter: balance, build transfer, submit
-- Treasury state model: members, proposals, approvals, epochs
-- Lit Action source template for M-of-N approval enforcement in TEE
+**Implemented and tested:**
 
-**Stubbed — to fill in next session:**
-- Lit PKP minting + Solana Wrapped Key attachment
-- SIWS authentication and session signature generation
-- Lit Action IPFS deployment + PKP permission grant
-- `signSolanaTxViaLit` wired to `@lit-protocol/wrapped-keys`
-- Member onboarding UI + per-device ML-DSA keypair generation
-- Proposal queue UI + cross-member approval flow
-- Recovery share generation + cold-storage export
+- Post-quantum crypto: ML-KEM-768, ML-DSA-65, AES-256-GCM, HKDF
+- PQ envelope format with schema versioning
+- `SecureStorage`: encrypted IndexedDB with domain-separated keys
+- Abstractions: `SigningProvider`, `EncryptionProvider`, `ChainAdapter`, `MultisigProvider`
+- Squads v4 adapter: create multisig, derive the vault PDA, propose a SOL transfer, approve,
+  execute (unit tests run the real SDK builders against an in-memory connection)
+- ML-DSA-65 approval attestations and a quorum check that takes members and threshold from
+  the on-chain multisig account
+- Encrypted state sync with signer, schema and M-of-N config checks
+- Member onboarding with a per-device ML-DSA keypair, recovery share export and import
+
+**Not done yet:**
+
+- Changing members or threshold after creation. On Squads this is a config transaction
+  voted M-of-N; the UI does not offer it yet.
+- Rotating the state-sync key when a member leaves (see "Security notes").
+- A completed devnet run of `packages/sdk/scripts/devnet-demo.ts` (faucet closed).
 
 ## Quickstart
 
@@ -51,90 +67,111 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:5173. The UI runs four PQ smoke tests on load —
-ML-KEM envelope round trip, ML-DSA sign/verify, SecureStorage round trip,
-and WebCrypto randomness. All four must pass green before continuing.
+Open http://localhost:5173 and connect a devnet wallet (Phantom). Creating the treasury
+sends a real devnet transaction, so the wallet needs devnet SOL.
+
+```bash
+npm run typecheck
+npm run lint
+npm test
+npm run demo:devnet --workspace=packages/sdk   # devnet only, throwaway keys in memory
+```
+
+The screenshots in the repo root show the May 2026 UI, including the old "MPC · Lit
+Datil-test" header. That header no longer exists in the code.
 
 ## What's the USP
 
-Three things, layered:
+1. **A treasury address that survives member changes.** Funds live in the Squads vault, a
+   program-derived address (PDA). Its seeds are `"multisig"`, the multisig account address,
+   `"vault"` and the vault index
+   ([`seeds.rs`](https://github.com/Squads-Protocol/v4/blob/3a39735d0c56249bf2ce4b16b3229d7be87ad55f/programs/squads_multisig_program/src/state/seeds.rs#L7),
+   [`vault_transaction_execute.rs` L101-107](https://github.com/Squads-Protocol/v4/blob/3a39735d0c56249bf2ce4b16b3229d7be87ad55f/programs/squads_multisig_program/src/instructions/vault_transaction_execute.rs#L101-L107)).
+   Members are added or removed with a Squads config transaction (`AddMember` /
+   `RemoveMember`,
+   [`config_transaction.rs` L43-49](https://github.com/Squads-Protocol/v4/blob/3a39735d0c56249bf2ce4b16b3229d7be87ad55f/programs/squads_multisig_program/src/state/config_transaction.rs#L43-L49)),
+   which edits the existing multisig account in place
+   ([`config_transaction_execute.rs` L113-123](https://github.com/Squads-Protocol/v4/blob/3a39735d0c56249bf2ce4b16b3229d7be87ad55f/programs/squads_multisig_program/src/instructions/config_transaction_execute.rs#L113-L123)).
+   The multisig address does not change, so the vault address does not change either. This
+   holds for as long as the treasury stays on this multisig; a move to another multisig or
+   program would mean a new address.
 
-1. **Stable Solana address forever.** Members can rotate, Lit's nodes
-   internally reshare their threshold material, and the underlying
-   cryptography can be upgraded — the treasury's on-chain identity never
-   changes. Receivable funds, listed in directories, mentioned in contracts
-   — all still valid years from now.
+2. **No single point of compromise.** Every payment needs M distinct member approvals,
+   checked by the Squads program on chain. The multisig is created without a config
+   authority, so no single key can change members or the threshold; that takes an M-of-N
+   config transaction too.
 
-2. **Rotating shares, no single point of compromise.** The treasury's
-   signing key is threshold-encrypted across Lit's decentralised network.
-   No one device holds it. Member approvals are gated M-of-N inside a
-   Trusted Execution Environment. Lit's internal nodes periodically reshare
-   their fragments (DKG resharing). The combined story: shares rotate at
-   multiple layers, address stays put.
+3. **Post-quantum hardened where the client is in control.** Storage at rest, recovery
+   material, state sync and approval attestations use NIST PQC primitives (ML-KEM-768,
+   ML-DSA-65) plus AES-256-GCM. **On-chain security is Ed25519.** Every Squads approval and
+   every Solana transaction is an Ed25519 signature, and that stays so until Solana supports
+   a post-quantum signature scheme. The ML-DSA attestations do not protect funds today; they
+   make each approval provable later, independent of Ed25519.
 
-3. **Post-quantum hardened where it matters today.** Everything the client
-   stack controls — storage at rest, recovery materials, inter-member
-   attestations — uses NIST PQC primitives (ML-KEM-768, ML-DSA-65) plus
-   AES-256-GCM, which is itself quantum-resistant. On-chain signatures
-   remain Ed25519 because Solana requires it; when Solana adds a PQ
-   signature scheme, the abstraction layer makes the swap a one-day job
-   rather than a one-year migration.
+## About Squads v4
+
+Facts here come from the installed package and the official repository:
+
+- Program id `SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf`: the `PROGRAM_ADDRESS` export of
+  `@sqds/multisig` 2.1.4 (`lib/generated/index.d.ts`), and the mainnet-beta and devnet
+  address listed in the [Squads v4 README](https://github.com/Squads-Protocol/v4#program-smart-contract-addresses).
+  The devnet account was checked to exist and be executable on 6 December 2026.
+- API: the SDK's own type declarations (`lib/rpc`, `lib/transactions`, `lib/instructions`,
+  `lib/accounts.d.ts`, `lib/pda.d.ts`) and the
+  [package README](https://www.npmjs.com/package/@sqds/multisig).
+- Audits: the official repository publishes reports by Certora, Neodyme, OtterSec and Trail
+  of Bits in its
+  [`audits/` folder](https://github.com/Squads-Protocol/v4/tree/3a39735d0c56249bf2ce4b16b3229d7be87ad55f/audits).
+  Those reports cover the Squads program, not this project.
 
 ## Stack
 
 - Vite + React 18 + TypeScript + Tailwind CSS
+- `@sqds/multisig` 2.1.4 (Squads v4) for M-of-N custody
 - `@noble/post-quantum` for ML-KEM and ML-DSA
 - `@noble/hashes` for SHA-256, HKDF, HMAC
 - WebCrypto for AES-256-GCM
-- `@lit-protocol/lit-node-client` and `@lit-protocol/wrapped-keys` (v7+)
-- `@solana/web3.js` for chain interaction
+- `@solana/web3.js` and the Solana wallet adapter
 - IndexedDB for encrypted local persistence
 
 ## Project layout
 
 ```
 keymesh-treasury/
-├── ARCHITECTURE.md          ← design and threat model
-├── README.md                ← you are here
-├── src/
-│   ├── App.tsx              ← skeleton UI with PQ smoke tests
-│   ├── main.tsx
-│   ├── index.css
-│   └── lib/
-│       ├── pq-crypto.ts     ← ML-KEM, ML-DSA, AES-GCM, HKDF, envelopes
-│       ├── secure-storage.ts ← encrypted IndexedDB
-│       ├── abstractions.ts  ← SigningProvider, EncryptionProvider, ChainAdapter
-│       ├── lit-client.ts    ← Lit PKP + Wrapped Keys (2 STUBs marked)
-│       ├── solana-client.ts ← Solana RPC adapter (working)
-│       └── treasury.ts      ← state model
+├── ARCHITECTURE.md                 design and threat model
+├── apps/web/                       React UI (screens, hooks)
+│   └── src/hooks/useMultisig.ts    builds the MultisigProvider for the connected wallet
+└── packages/sdk/
+    ├── scripts/devnet-demo.ts      create → propose → approve ×2 → execute on devnet
+    └── src/
+        ├── abstractions.ts         SigningProvider, EncryptionProvider, ChainAdapter, MultisigProvider
+        ├── squads-adapter.ts       Squads v4 adapter, instruction hash
+        ├── approval-attestation.ts ML-DSA-65 approval attestations and quorum check
+        ├── pq-crypto.ts            ML-KEM, ML-DSA, AES-GCM, HKDF, envelopes
+        ├── secure-storage.ts       encrypted IndexedDB
+        ├── state-sync.ts           encrypted state sync with trust checks
+        ├── recovery.ts             Shamir recovery shares
+        ├── solana-client.ts        Solana RPC adapter
+        └── treasury.ts             state model and treasury types
 ```
 
-## Next session
+## Security notes
 
-The two STUBs in `src/lib/lit-client.ts` are the work for next time —
-`mintTreasuryWallet` and `signSolanaTxViaLit`. The Lit SDK changes between
-versions, so the right play is to:
+- The local proposal status (`pending` / `ready`) is a display hint. Whether a payment may
+  run is decided by the on-chain Squads proposal; `execute` checks it, and the members and
+  threshold it counts against, on chain.
+- An approval attestation is verified with the ML-DSA key from the local member registry,
+  never with the key a record carries.
+- The state-sync key is shared by all members and is not rotated when a member is removed,
+  so a removed member can still read later state (not write it). Rotating it needs a way to
+  hand the new key to each remaining member, for example sealed to a per-member ML-KEM key,
+  which the member model does not have yet.
+- The state-sync account's secret key is part of the shared state. That is acceptable for a
+  devnet proof of concept only.
 
-1. Open the current Lit docs (`https://developer.litprotocol.com`).
-2. Run their "first signing request" walkthrough locally to confirm the
-   current SDK shape.
-3. Replace the two STUB bodies with the actual SDK calls.
-4. Build the member onboarding UI on top.
+## Licence & disclaimer
 
-Everything below the Lit layer (PQ crypto, storage, abstractions, chain
-adapter) is solid and can be relied on while iterating above.
-
-## License & disclaimer
-
-Educational / pre-production code. **Do not use for real treasury funds
-without a proper security audit.** Once the Lit integration is wired up and
-the UI is feature-complete, the natural audit scope is:
-
-- The PQ crypto layer (key derivation chains, envelope format, storage)
-- The Lit Action source code
-- The state machine in `treasury.ts`
-- The session/authentication flow
-
-Estimated audit cost: 10–25k€ for an external pentest of integration code
-(NOT the underlying Lit Protocol or `@noble/post-quantum`, which are already
-audited).
+Educational, pre-production code. **Do not use for real treasury funds without a security
+audit of this integration.** The natural audit scope is the PQ crypto layer, the approval
+attestation format, the state sync trust rules, the Squads adapter and the state machine in
+`treasury.ts`.
