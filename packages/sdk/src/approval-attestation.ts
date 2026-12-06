@@ -88,6 +88,8 @@ export interface QuorumResult {
 /**
  * Count valid ML-DSA approval attestations for one proposal.
  *
+ * Pure helper behind `verifyOnChainApprovalQuorum`, which fetches `onChain`
+ * and the subject from the chain itself.
  * - `onChain` must come from `MultisigProvider.readConfig()`, not from the caller.
  * - `registry` is the locally trusted member list; it supplies the ML-DSA keys.
  * - A record counts only if its member is an on-chain voter AND in the
@@ -122,6 +124,30 @@ export function verifyApprovalQuorum(
     threshold: onChain.threshold,
     met: attested.size >= onChain.threshold,
   };
+}
+
+/**
+ * Quorum check for one Squads proposal with everything taken from the chain:
+ * members, voters and threshold from the multisig account, the instruction
+ * hash from the stored vault transaction. Only the ML-DSA keys come from the
+ * local registry. Prefer this over calling `verifyApprovalQuorum` directly.
+ */
+export async function verifyOnChainApprovalQuorum(
+  provider: MultisigProvider,
+  transactionIndex: bigint,
+  records: ApprovalRecord[],
+  registry: Member[],
+): Promise<QuorumResult> {
+  const [onChain, instructionHash] = await Promise.all([
+    provider.readConfig(),
+    provider.instructionHash(transactionIndex),
+  ]);
+  return verifyApprovalQuorum(
+    records,
+    { multisigAddress: provider.multisigAddress(), transactionIndex, instructionHash },
+    onChain,
+    registry,
+  );
 }
 
 /**

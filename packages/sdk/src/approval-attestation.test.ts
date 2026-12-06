@@ -7,6 +7,7 @@ import {
   signApprovalAttestation,
   verifyApprovalAttestation,
   verifyApprovalQuorum,
+  verifyOnChainApprovalQuorum,
   type ApprovalSubject,
 } from './approval-attestation';
 import { generateMlDsaKeypair, toHex, fromHex } from './pq-crypto';
@@ -180,5 +181,47 @@ describe('approveWithAttestation with an expected hash', () => {
       approveWithAttestation(provider, 7n, { solanaPubkey: 'x' }, '00'.repeat(32)),
     ).rejects.toThrow(/does not match/);
     expect(provider.approve).not.toHaveBeenCalled();
+  });
+});
+
+describe('verifyOnChainApprovalQuorum', () => {
+  const people = [0, 1, 2].map(() => ({
+    sol: Keypair.generate().publicKey.toBase58(),
+    pq: generateMlDsaKeypair(),
+  }));
+  const registry: Member[] = people.map((p, i) => ({
+    solanaPubkey: p.sol,
+    label: `m${i}`,
+    pqPublicKey: toHex(p.pq.publicKey),
+    joinedAt: 0,
+  }));
+  const records: ApprovalRecord[] = people.slice(0, 2).map((p) => ({
+    memberPubkey: p.sol,
+    signature: 'onchain-sig',
+    signedAt: 0,
+    pqSignature: toHex(signApprovalAttestation(p.pq.secretKey, subject)),
+  }));
+  const providerWith = (threshold: number) =>
+    ({
+      readConfig: vi.fn().mockResolvedValue({
+        members: people.map((p) => p.sol),
+        voters: people.map((p) => p.sol),
+        threshold,
+        transactionIndex: 7n,
+      }),
+      instructionHash: vi.fn().mockResolvedValue(subject.instructionHash),
+      multisigAddress: () => subject.multisigAddress,
+    }) as unknown as MultisigProvider;
+
+  it('meets the quorum when the on-chain threshold is 2', async () => {
+    const res = await verifyOnChainApprovalQuorum(providerWith(2), 7n, records, registry);
+    expect(res.met).toBe(true);
+  });
+
+  it('takes the threshold from the chain: two attestations do not meet an on-chain 3', async () => {
+    const res = await verifyOnChainApprovalQuorum(providerWith(3), 7n, records, registry);
+    expect(res.attested).toHaveLength(2);
+    expect(res.threshold).toBe(3);
+    expect(res.met).toBe(false);
   });
 });

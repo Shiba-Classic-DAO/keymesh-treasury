@@ -22,7 +22,7 @@ import {
   sendAndConfirmTransaction,
 } from '@solana/web3.js';
 import { SquadsMultisigAdapter, keypairSigner, SQUADS_V4_PROGRAM_ID } from '../src/squads-adapter';
-import { approveWithAttestation, verifyApprovalQuorum } from '../src/approval-attestation';
+import { approveWithAttestation, verifyOnChainApprovalQuorum } from '../src/approval-attestation';
 import { generateMlDsaKeypair, toHex } from '../src/pq-crypto';
 import type { ApprovalRecord, Member } from '../src/treasury';
 
@@ -135,17 +135,7 @@ async function main(): Promise<void> {
     pqPublicKey: toHex(p.pq.publicKey),
     joinedAt: Date.now(),
   }));
-  const onChain = await a.readConfig();
-  const quorum = verifyApprovalQuorum(
-    records,
-    {
-      multisigAddress: created.multisigAddress,
-      transactionIndex: proposed.transactionIndex,
-      instructionHash: proposed.instructionHash,
-    },
-    onChain,
-    registry,
-  );
+  const quorum = await verifyOnChainApprovalQuorum(a, proposed.transactionIndex, records, registry);
   console.log(`ML-DSA quorum: ${quorum.attested.length} of ${quorum.threshold}, met=${quorum.met}`);
   const info = await a.proposalInfo(proposed.transactionIndex);
   console.log(`on-chain proposal: ${info.status}, ${info.approvals.length} approvals`);
