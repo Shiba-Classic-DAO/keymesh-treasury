@@ -27,8 +27,16 @@ See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the design in full.
 > Still in place: the post-quantum crypto layer, `SecureStorage`, the abstractions, the
 > Solana chain adapter and the treasury state model. No funds were ever held.
 >
-> Tests: SDK 85, web app 42, all passing. The devnet demo script is written but has not
-> completed a run: the public devnet RPC faucet answers airdrop requests with HTTP 410.
+> Tests: SDK 85, web app 42, all passing.
+>
+> **Devnet run, 6 December 2026:** `packages/sdk/scripts/devnet-demo.ts` completed the full
+> flow on Solana devnet: create a 2-of-3 multisig, fund the vault, propose a 0.01 SOL transfer,
+> approve twice with ML-DSA attestations, execute. Both approvals passed the check that the
+> instruction hash read from chain equals the one shown to the member, so the local and
+> on-chain hashes match. The ML-DSA quorum was 2 of 2. Proposal:
+> [4EA2uLCm…](https://explorer.solana.com/tx/4EA2uLCmphUEJz4dNhuydz42MG674LiDudyseevLnPoe4oaqsekXa5dQkVwAupxZa94eXS1uYRcm2dSkabfdSD7F?cluster=devnet), execution: [4T5GVSft…](https://explorer.solana.com/tx/4T5GVSftZHYoBpnEaSQM82vRtj2YoBLcRyS94ph6PdEAoQgrDDwHU9pRbMLaC7gYaZqiS6rNwj1fQeSqSSSdDCv1?cluster=devnet), both finalized without error.
+> The public devnet faucet answers HTTP 410, so the run was funded from an existing devnet
+> wallet via `FUNDER_KEYPAIR`; leftover SOL went back to it.
 >
 > The concept behind this code is described in the paper
 > [Rotating Shares, Stable Address](https://github.com/Shiba-Classic-DAO/research/tree/main/rotating-shares).
@@ -63,7 +71,6 @@ See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the design in full.
   rejected, and a state change that would add their keys cannot collect M config
   signatures. On-chain approvals and execution are not affected.
 - Rotating the state-sync key when a member leaves (see "Security notes").
-- A completed devnet run of `packages/sdk/scripts/devnet-demo.ts` (faucet closed).
 
 ## Quickstart
 

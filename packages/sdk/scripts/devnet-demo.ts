@@ -4,14 +4,17 @@
  *   create 2-of-3 multisig → fund vault → propose transfer → approve ×2 → execute
  *
  * Every key is generated in memory for this run and discarded at exit. No key
- * is written to disk. Funding comes from ONE devnet airdrop (at most one
- * retry); if the faucet refuses, the script stops instead of looping. As of
+ * is written to disk. Funding comes either from a devnet wallet you already
+ * hold (FUNDER_KEYPAIR = path to its JSON secret-key file, read once, never
+ * copied or printed) or from ONE devnet airdrop (at most one retry). As of
  * December 2026 the public devnet RPC answers airdrops with HTTP 410 ("faucet
- * closed"), so this script has not completed a run yet.
+ * closed"), so use FUNDER_KEYPAIR. Leftover SOL goes back to the funder.
  *
  * Run from packages/sdk:  npm run demo:devnet
+ *                         FUNDER_KEYPAIR=/path/to/devnet-wallet.json npm run demo:devnet
  */
 
+import { readFileSync } from 'node:fs';
 import {
   Connection,
   Keypair,
@@ -72,7 +75,19 @@ async function main(): Promise<void> {
   ];
   const recipient = Keypair.generate().publicKey;
 
-  if (!(await airdropOnce(conn, alice.sol.publicKey, 1 * LAMPORTS_PER_SOL))) {
+  const funderPath = process.env.FUNDER_KEYPAIR;
+  const funder = funderPath
+    ? Keypair.fromSecretKey(
+        Uint8Array.from(JSON.parse(readFileSync(funderPath, 'utf8')) as number[]),
+      )
+    : null;
+  if (funder) {
+    console.log('funder     ', funder.publicKey.toBase58());
+    console.log(
+      'fund alice ',
+      await transfer(conn, funder, alice.sol.publicKey, 0.15 * LAMPORTS_PER_SOL),
+    );
+  } else if (!(await airdropOnce(conn, alice.sol.publicKey, 1 * LAMPORTS_PER_SOL))) {
     console.log(
       'SKIPPED: devnet airdrop refused (faucet closed or rate-limited). Nothing else was sent.',
     );
@@ -145,6 +160,20 @@ async function main(): Promise<void> {
   );
   console.log('execute    ', exec);
   console.log('recipient balance (lamports):', await conn.getBalance(recipient, 'confirmed'));
+
+  if (funder) {
+    // Return what is left in the three throwaway wallets (minus the fee).
+    for (const p of people) {
+      const bal = await conn.getBalance(p.sol.publicKey, 'confirmed');
+      const back = bal - 5000;
+      if (back > 0) {
+        console.log(
+          `refund ${p.name.padEnd(5)}`,
+          await transfer(conn, p.sol, funder.publicKey, back),
+        );
+      }
+    }
+  }
 }
 
 main().catch((err) => {
