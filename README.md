@@ -42,6 +42,23 @@ See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the design in full.
 > [Rotating Shares, Stable Address](https://github.com/Shiba-Classic-DAO/research/tree/main/rotating-shares).
 > This is a proof of concept: not audited, not for real funds.
 
+## Demo container
+
+The web app ships as a container image for a hosted demo. It runs against Solana devnet only,
+holds no real funds, and says so in a banner on every screen.
+
+```sh
+docker run --rm --read-only --tmpfs /tmp -p 8080:8080 ghcr.io/shiba-classic-dao/keymesh-treasury:edge
+```
+
+Then open <http://localhost:8080>. `/healthz` answers `ok` for health checks.
+
+- `:edge` follows `main`, `:sha-<commit>` names one build, `:X.Y.Z` comes from a `vX.Y.Z` tag.
+- The image is static files behind an unprivileged nginx on port 8080. It runs with a
+  read-only root file system; only `/tmp` must be writable.
+- Build it yourself with `docker build -t keymesh-treasury .`. Pull requests build the image in
+  CI without publishing it.
+
 ## Contributing
 
 Issues and pull requests are welcome; start with [`CONTRIBUTING.md`](CONTRIBUTING.md).
