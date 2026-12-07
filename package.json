@@ -21,6 +21,9 @@
     "prepare": "husky",
     "secrets:scan": "secretlint \"**/*\""
   },
+  "overrides": {
+    "jayson": "5.1.0"
+  },
   "devDependencies": {
     "@commitlint/cli": "^21.3.0",
     "@commitlint/config-conventional": "^21.3.0",
