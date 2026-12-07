@@ -13,11 +13,15 @@ RUN npm ci --no-audit --no-fund
 COPY . .
 RUN npm run build
 
-FROM nginxinc/nginx-unprivileged:1.30-alpine
+FROM nginxinc/nginx-unprivileged:1.31-alpine
 ARG SOURCE_URL=https://github.com/Shiba-Classic-DAO/keymesh-treasury
 LABEL org.opencontainers.image.source=$SOURCE_URL \
       org.opencontainers.image.description="keymesh-treasury demo (Solana devnet, no real funds)" \
       org.opencontainers.image.licenses=Apache-2.0
+# The base tag is rebuilt rarely; pull the current Alpine fixes on every build.
+USER root
+RUN apk upgrade --no-cache
+USER 101
 COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /src/apps/web/dist /usr/share/nginx/html
 EXPOSE 8080
