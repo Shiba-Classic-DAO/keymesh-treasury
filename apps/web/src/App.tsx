@@ -8,6 +8,7 @@ import { RecoveryImportScreen } from './screens/RecoveryImportScreen';
 import { useSecureStorage } from './hooks/useSecureStorage';
 import { useMemberIdentity } from './hooks/useMemberIdentity';
 import { useTreasury } from './hooks/useTreasury';
+import { DevnetBanner } from './DevnetBanner';
 
 function LoadingScreen() {
   return (
@@ -92,6 +93,7 @@ function AppContent() {
 function App() {
   return (
     <TreasuryProvider>
+      <DevnetBanner />
       <AppContent />
     </TreasuryProvider>
   );

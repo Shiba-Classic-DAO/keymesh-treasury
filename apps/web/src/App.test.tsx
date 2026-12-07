@@ -60,4 +60,11 @@ describe('App', () => {
       expect(screen.getByText(/set your vault passphrase/i)).toBeInTheDocument();
     });
   });
+
+  it('always shows that the app runs on devnet without real funds', () => {
+    render(<App />);
+    const note = screen.getByRole('note');
+    expect(note).toHaveTextContent(/devnet/i);
+    expect(note).toHaveTextContent(/no real funds/i);
+  });
 });
